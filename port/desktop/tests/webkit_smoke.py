@@ -64,6 +64,47 @@ SCRIPT = r"""
   state.data.employees=state.data.employees.filter(x=>x.id!==sample.id);
   agTab=savedTab;go('autograf');
   outcome.push({label:'Journal #47 direct employee card and five-day WebKit view',ok:true,error:''});
+  // Excel-style editing: actual keyboard dispatch through selected active cells.
+  const gridEmp={id:987657,tab_no:'R11-47-GRID',full_name:'Учебная ячейка',gender:'F',week_hours:36,shift_hours:10,hire_date:'2026-01-01',fire_date:'2026-01-31'};
+  const gridSavedTab=agTab,gridSavedYear=agYear,gridSavedMonth=agMonth,gridSavedView=agView,gridSavedWrite=graphGridWrite;
+  state.data.employees.push(gridEmp);
+  state.data.days.push({id:987658,employee_id:gridEmp.id,date:'2026-01-01',plan:'10',plan_hours:10,state:'WORK',fact:'8',fact_hours:8,comment:'Примечание'});
+  try{
+    agTab=gridEmp.tab_no;agYear=2026;agMonth=1;go('autograf');setAgSection('graph');agSetView('year');
+    const key=(el,k,extra={})=>el.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true,cancelable:true,...extra}));
+    document.querySelector('[data-agdate="2026-01-01"] .day-mini').click();
+    key(document.activeElement,'9');
+    if(graphGridDraft?.input.value!=='9'||dayByDate('2026-01-01',gridEmp)?.plan!=='10')throw Error('First typed digit did not replace old value in draft');
+    graphGridDraft.input.value='9,2';key(graphGridDraft.input,'Escape');
+    if(graphGridDraft||dayByDate('2026-01-01',gridEmp)?.plan!=='10')throw Error('Escape changed saved value');
+    key(document.activeElement,'F2');
+    if(graphGridDraft?.input.value!=='10')throw Error('F2 failed to edit existing plan');
+    graphGridDraft.input.value='12';key(graphGridDraft.input,'Enter');
+    if(!graphGridDraft||dayByDate('2026-01-01',gridEmp)?.plan!=='10')throw Error('Invalid input destroyed existing plan');
+    graphGridDraft.input.value='9,2';
+    let payload=null;
+    graphGridWrite=async(c,edits,reason,next)=>{payload={c,edits,reason,next};graphGridEnd(false);return true};
+    key(graphGridDraft.input,'Enter');
+    if(payload?.edits?.[0]?.after.plan!=='9.2'||payload.edits[0].before.plan!=='10'||payload.edits[0].after.comment!=='Примечание'||payload.next!=='2026-01-02')throw Error('Enter did not produce correct edit and next date');
+    graphGridSelect('2026-01-01');key(document.activeElement,'ArrowRight');
+    if(selectedDate!=='2026-01-02')throw Error('Keyboard cell navigation failed');
+    const c=graphGridContext(),entries=graphGridPasteEntries(c,'2026-01-01','9,2\t7.3\tВ');
+    const edits=graphGridEdits(c,entries);
+    if(edits.length!==3||edits[1].after.hours!==7.3||edits[2].after.plan!=='В')throw Error('Clipboard range parsing failed');
+    let refused=false;try{graphGridEdits(c,graphGridPasteEntries(c,'2026-01-01','9,2\t12'))}catch(_){refused=true}
+    if(!refused)throw Error('Invalid range was accepted');
+    refused=false;try{graphGridPasteEntries(c,'2026-01-31','10\t10')}catch(_){refused=true}
+    if(!refused)throw Error('Paste beyond employment accepted');
+    agSetView('month');graphGridSelect('2026-01-01');key(document.activeElement,'7');
+    if(graphGridDraft?.input.value!=='7')throw Error('Month cell keyboard editor missing');
+    key(graphGridDraft.input,'Escape');
+  }finally{
+    graphGridWrite=gridSavedWrite;graphGridEnd(false);
+    state.data.employees=state.data.employees.filter(x=>x.id!==gridEmp.id);
+    state.data.days=state.data.days.filter(x=>x.employee_id!==gridEmp.id);
+    agTab=gridSavedTab;agYear=gridSavedYear;agMonth=gridSavedMonth;agView=gridSavedView;agRange=null;go('autograf');
+  }
+  outcome.push({label:'Excel grid: keyboard replacement, F2, Escape, invalid input, decimal commit payload, navigation and range validation',ok:true,error:''});
   // Unified date input regression: actual GTK WebKit DOM and native ISO values.
   if (!window.r11DateFields) throw Error('Unified date controls were not loaded');
   if (r11DateFields.parseDate('31.02.2026') !== null ||
