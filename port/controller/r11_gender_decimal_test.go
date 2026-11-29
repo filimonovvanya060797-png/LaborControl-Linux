@@ -123,3 +123,37 @@ func TestR11FiveDayOfficial2026CalendarTotals(t *testing.T) {
         if math.Abs(got-tc.want)>0.000001{t.Fatalf("2026 week %v: got %v, want %v",tc.week,got,tc.want)}
     }
 }
+
+func TestR11GridAtomicEditUndoAndStaleProtection(t *testing.T) {
+    h:=newR11TestController(t)
+    created:=callR11Core(h,http.MethodPost,"/api/employee/batch",`{"employees":[{"tab_no":"GRID","full_name":"Учебная сотрудница","gender":"F","week_hours":36,"hire_date":"2026-01-01","fire_date":"2026-01-03"},{"tab_no":"OTHER","full_name":"Другой сотрудник","gender":"M"}]}`)
+    if created.Code!=http.StatusOK{t.Fatal(created.Body.String())}
+    id:=r11Int(r11EmployeeTestRows(t,h)[0],"id")
+    for _,body:=range []string{`{"TabNo":"GRID","Date":"2026-01-01","Plan":"10","PlanHours":10,"State":"WORK","Fact":"8","FactHours":8,"Comment":"Примечание"}`,`{"TabNo":"GRID","Date":"2026-01-02","Plan":"10","PlanHours":10,"State":"WORK"}`,`{"TabNo":"OTHER","Date":"2026-01-01","Plan":"11","PlanHours":11,"State":"WORK"}`}{
+        x:=callR11Core(h,http.MethodPost,"/api/day/save",body);if x.Code!=http.StatusOK{t.Fatal(x.Body.String())}
+    }
+    old:=r11GridPlan{Plan:"10",Hours:10,State:"WORK",Comment:"Примечание"}
+    next:=r11GridPlan{Plan:"9.2",Hours:9.2,State:"WORK",Comment:"Примечание"}
+    old2:=r11GridPlan{Plan:"10",Hours:10,State:"WORK"}
+    next2:=r11GridPlan{Plan:"7.3",Hours:7.3,State:"WORK"}
+    write:=func(edits []r11GridEdit,revision int64) int {
+        body,_:=json.Marshal(map[string]any{"TabNo":"GRID","EmployeeID":id,"RevisionID":revision,"GridEdits":edits})
+        return callR11Core(h,http.MethodPost,"/api/day/quick-save",string(body)).Code
+    }
+    edits:=[]r11GridEdit{{Date:"2026-01-01",Before:&old,After:&next},{Date:"2026-01-02",Before:&old2,After:&next2}}
+    read:=func() []map[string]json.RawMessage{var ds []map[string]json.RawMessage;if err:=json.Unmarshal(readR11CoreState(t,h)["days"],&ds);err!=nil{t.Fatal(err)};return ds}
+    bad:=append([]r11GridEdit(nil),edits...);invalid:=r11GridPlan{Plan:"12",Hours:12,State:"WORK"};bad[1].After=&invalid
+    if write(bad,0)!=http.StatusBadRequest||r11Float(read()[0],"plan_hours")!=10{t.Fatal("invalid second cell partially wrote first cell")}
+    bad=append([]r11GridEdit(nil),edits...);bad[1].Date="2026-01-04"
+    if write(bad,0)!=http.StatusBadRequest||r11Float(read()[0],"plan_hours")!=10{t.Fatal("out-of-employment paste mutated graph")}
+    if write(edits,999)!=http.StatusBadRequest{t.Fatal("wrong revision accepted")}
+    if write(edits,0)!=http.StatusOK{t.Fatal("valid grid edit failed")}
+    ds:=read()
+    if r11GridPlanOf(ds[0])!=next||r11GridPlanOf(ds[1])!=next2||r11Float(ds[0],"fact_hours")!=8||r11String(ds[0],"fact")!="8"||r11Float(ds[2],"plan_hours")!=11{t.Fatal("grid edit lost fact, comment or other employee")}
+    if write(edits,0)!=http.StatusBadRequest{t.Fatal("stale original value accepted")}
+    reverse:=[]r11GridEdit{{Date:edits[0].Date,Before:&next,After:&old},{Date:edits[1].Date,Before:&next2,After:&old2}}
+    if write(reverse,0)!=http.StatusOK||r11GridPlanOf(read()[0])!=old||r11GridPlanOf(read()[1])!=old2{t.Fatal("undo failed")}
+    empty:=r11GridPlan{};createdPlan:=r11GridPlan{Plan:"В",State:"FREE"}
+    if write([]r11GridEdit{{Date:"2026-01-03",Before:&empty,After:&createdPlan}},0)!=http.StatusOK{t.Fatal("empty cell write failed")}
+    if write([]r11GridEdit{{Date:"2026-01-03",Before:&createdPlan,After:&empty}},0)!=http.StatusOK{t.Fatal("empty cell undo failed")}
+}
