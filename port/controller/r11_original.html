@@ -95,7 +95,7 @@ function daysInMonth(y,m){return new Date(y,m,0).getDate()}function iso(y,m,d){r
 // Read-only lookup scoped to a single calendar render; never retained across edits or loads.
 let graphRenderDayLookup=null;
 let summaryDayLookup=null;
-function withSummaryDayLookup(draw){let previous=summaryDayLookup;try{let source=state.data.days,byEmployee=new Map();for(let d of source){let list=byEmployee.get(d.employee_id);if(!list){list=[];byEmployee.set(d.employee_id,list)}list.push(d)}summaryDayLookup={source,byEmployee};return draw()}finally{summaryDayLookup=previous}}
+function withSummaryDayLookup(draw){let previous=summaryDayLookup;try{let source=state.data.days,byEmployee=new Map(),latestMode=new Map();for(let d of source){let list=byEmployee.get(d.employee_id);if(!list){list=[];byEmployee.set(d.employee_id,list)}list.push(d);let id=Number(d.employee_id),old=latestMode.get(id);if(!Number.isNaN(id)&&['SHIFT','FIVE_DAY'].includes(d.construction_mode)&&(!old||d.date.localeCompare(old.date)>0))latestMode.set(id,d)}summaryDayLookup={source,byEmployee,latestMode};return draw()}finally{summaryDayLookup=previous}}
 function summaryDays(e){let lookup=summaryDayLookup;return lookup&&lookup.source===state.data.days?(lookup.byEmployee.get(e.id)||[]):state.data.days}
 function withGraphRenderDayLookup(e,draw){let previous=graphRenderDayLookup;try{if(e){let source=state.data.days,byDate=new Map(),eventSource=state.data.events,rvdSource=state.data.rvd,noteSource=state.data.notes,colorSource=state.data.manual_colors,keys=new Set(eventSource.filter(x=>x.event_type==='RVD_CANCEL').map(x=>x.source_code)),events=eventSource.filter(x=>x.employee_id===e.id),active=[],cancelled=[],colors=new Map();for(let day of source)if(day.employee_id===e.id&&!byDate.has(day.date))byDate.set(day.date,day);for(let r of rvdSource)if(r.employee_id===e.id)(keys.has('RVD_CANCEL:'+rvdKey(r))?cancelled:active).push(r);for(let c of colorSource||[])if(c.employee_id===e.id&&!colors.has(c.date))colors.set(c.date,c);graphRenderDayLookup={id:e.id,source,byDate,eventSource,rvdSource,noteSource,colorSource,events,active,cancelled,notes:(noteSource||[]).filter(x=>x.employee_id===e.id&&!isRevisionSystemMarker(x)),colors}}return draw()}finally{graphRenderDayLookup=previous}}
 function graphScopedAux(e){let a=graphRenderDayLookup;return e&&a&&a.id===e.id&&a.eventSource===state.data.events&&a.rvdSource===state.data.rvd&&a.noteSource===state.data.notes&&a.colorSource===state.data.manual_colors?a:null}
@@ -403,8 +403,9 @@ function employees(){pageTitle('Сотрудники','Карточка сотр
 // work_mode was used only in an earlier experimental build. Preserve it in stored records,
 // but construction is chosen per calculation, never in the employee card.
 function latestConstructionMode(e){
- let rows=(state.data.days||[]).filter(x=>Number(x.employee_id)===Number(e?.id)&&['SHIFT','FIVE_DAY'].includes(x.construction_mode)).sort((a,b)=>b.date.localeCompare(a.date));
- return rows[0]?.construction_mode||'SHIFT';
+ let id=Number(e?.id);if(summaryDayLookup&&summaryDayLookup.source===state.data.days)return summaryDayLookup.latestMode.get(id)?.construction_mode||'SHIFT';
+ let latest=null;for(let x of state.data.days||[])if(Number(x.employee_id)===id&&['SHIFT','FIVE_DAY'].includes(x.construction_mode)&&(!latest||x.date.localeCompare(latest.date)>0))latest=x;
+ return latest?.construction_mode||'SHIFT';
 }
 function visibleConstructionMode(e){
  let pref=agView==='year'?String(agYear)+'-':String(agYear)+'-'+String(agMonth).padStart(2,'0')+'-';

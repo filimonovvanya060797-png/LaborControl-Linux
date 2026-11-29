@@ -58,6 +58,19 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: go test -count=1 ./...
+      - name: Generate and verify isolated V9 training backup
+        working-directory: port/controller
+        env:
+          CGO_ENABLED: '0'
+          R11_V9_TRAINING_OUTPUT: ${{ runner.temp }}/LaborControl-V9-training.lcbackup
+        run: go test -count=1 -run '^TestR11V9TrainingFixture$' -v
+      - name: Publish V9 training backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: laborcontrol-r11-v9-training
+          path: ${{ runner.temp }}/LaborControl-V9-training.lcbackup
+          if-no-files-found: error
+          retention-days: 14
       - name: Build isolated Linux desktop distribution
         shell: bash
         run: bash port/desktop/build.sh "$RUNNER_TEMP/laborcontrol-r11-desktop"
