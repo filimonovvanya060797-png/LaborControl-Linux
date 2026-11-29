@@ -391,7 +391,7 @@ SCRIPT = r"""
   if(!restoreButton.disabled)throw Error('Changing selected file did not revoke validation');
   confirmCalled=false;window.confirm=()=>{confirmCalled=true;return true};portableBackupCheck(true);window.confirm=restoreConfirm;
   if(confirmCalled)throw Error('Changing selected file left stale restore permission');
-  if(!/^\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2}$/.test(portableBackupLocalDate('2026-11-29T05:00:00Z')))
+  if(!/^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/.test(portableBackupLocalDate('2026-11-29T05:00:00Z')))
     throw Error('Backup timestamp must display in local DD.MM.YYYY HH:MM:SS format');
   delete backupInput.files;portableBackupValidatedFile=null;portableBackupUpdateControls();
   outcome.push({label:'portable backup: exact-file verification gate, file-change revocation, local timestamp',ok:true,error:''});
