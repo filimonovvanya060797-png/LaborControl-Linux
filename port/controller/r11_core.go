@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -626,6 +627,7 @@ func (h *controller) r11DaySave(w http.ResponseWriter, r *http.Request) {
 	if err != nil { r11WriteError(w,400,err); return }
 	if err := r11StrictDayPayload(body); err != nil { r11WriteError(w,400,err); return }
 	quick := r.URL.Path == "/api/day/quick-save"
+	if quick && len(r11Raw(body,"GridEdits"))>0 { h.r11GridSave(w,r,body); return }
 	h.opMu.Lock()
 	defer h.opMu.Unlock()
 	root, err := h.r11LoadRootLocked()
@@ -668,6 +670,94 @@ func (h *controller) r11DaySave(w http.ResponseWriter, r *http.Request) {
 	if pos<0 { resp["created"]=1; resp["updated"]=0 }
 	if backup!="" { resp["backup"]=r11BackupLabel(backup) }
 	writeJSON(w,resp)
+}
+
+// Grid edits compare old plan fields and save the entire edit set in one transaction.
+// Facts, events, revision snapshots, and unrelated day fields are never replaced.
+type r11GridPlan struct {
+    Plan string `json:"plan"`
+    Hours float64 `json:"hours"`
+    State string `json:"state"`
+    Comment string `json:"comment"`
+}
+type r11GridEdit struct {
+    Date string `json:"date"`
+    Before *r11GridPlan `json:"before"`
+    After *r11GridPlan `json:"after"`
+}
+var r11GridHoursRE=regexp.MustCompile(`^(?:[12]/)?[0-9]+(?:\.[0-9]{1,3})?$`)
+func r11GridPlanOf(d map[string]json.RawMessage) (p r11GridPlan) {
+    // Use exact strings, including existing comment whitespace.
+    _=json.Unmarshal(r11Raw(d,"plan"),&p.Plan)
+    _=json.Unmarshal(r11Raw(d,"state"),&p.State)
+    _=json.Unmarshal(r11Raw(d,"comment"),&p.Comment)
+    p.Hours=r11Float(d,"plan_hours")
+    return
+}
+func r11GridPlanValid(p r11GridPlan) bool {
+    switch p.Plan {
+    case "":return p.Hours==0&&p.State==""
+    case "В":return p.Hours==0&&(p.State=="FREE"||p.State=="")
+    case "ДП":return p.Hours==0&&(p.State==""||p.State=="WORK"||p.State=="FREE")
+    }
+    if !r11GridHoursRE.MatchString(p.Plan){return false}
+    n:=p.Plan
+    if strings.Contains(n,"/"){n=strings.SplitN(n,"/",2)[1]}
+    h,err:=strconv.ParseFloat(n,64)
+    return err==nil&&h>=1&&h<=11&&math.Abs(h-p.Hours)<1e-8&&(p.State=="WORK"||p.State=="")
+}
+func (h *controller) r11GridSave(w http.ResponseWriter,r *http.Request,body map[string]json.RawMessage){
+    h.r11Mutate(w,r,"Редактирование ячеек графика",func(root map[string]json.RawMessage)(map[string]any,string,error){
+        var edits []r11GridEdit
+        if err:=json.Unmarshal(r11Raw(body,"GridEdits"),&edits);err!=nil||len(edits)<1||len(edits)>366{return nil,"",fmt.Errorf("ожидалось от 1 до 366 ячеек")}
+        employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
+        e,_:=r11FindEmployee(employees,r11String(body,"TabNo"));if e==nil||r11Int(e,"id")!=r11Int(body,"EmployeeID"){return nil,"",fmt.Errorf("сотрудник изменился")}
+        id:=r11Int(e,"id")
+        days,err:=r11Array(root,"days");if err!=nil{return nil,"",err}
+        revisions,err:=r11Array(root,"graph_revisions");if err!=nil{return nil,"",err}
+        notes,err:=r11Array(root,"notes");if err!=nil{return nil,"",err}
+        sort.SliceStable(notes,func(i,j int)bool{return r11Int(notes[i],"id")<r11Int(notes[j],"id")})
+        var active map[string]json.RawMessage
+        for _,v:=range revisions{
+            if r11Int(v,"employee_id")!=id||r11String(v,"status")!="ACTIVE"{continue}
+            reason:=r11String(v,"reason");if reason==""{reason=r11String(v,"label")}
+            if r11Int(v,"number")==1&&reason=="Исходное состояние при переходе на редакции v0.9.6"{continue}
+            deleted:=false
+            for _,n:=range notes{if r11Int(n,"employee_id")==id&&strings.Contains(r11String(n,"text"),fmt.Sprintf("[LCREVDEL:%d]",r11Int(v,"id"))){deleted=true;break}}
+            if !deleted {if active!=nil{return nil,"",fmt.Errorf("несколько действующих редакций")};active=v}
+        }
+        if r11Int(active,"id")!=r11Int(body,"RevisionID"){return nil,"",fmt.Errorf("редакция изменилась; откройте график заново")}
+        cut:=""
+        if active!=nil{
+            aid:=r11Int(active,"id")
+            marker:=regexp.MustCompile(fmt.Sprintf(`\[LCREVCUT:%d:(\d{4}-\d{2}-\d{2})\]`,aid))
+            for _,n:=range notes{if r11Int(n,"employee_id")!=id{continue};t:=r11String(n,"text");if m:=marker.FindStringSubmatch(t);m!=nil{cut=m[1]};if strings.Contains(t,fmt.Sprintf("[LCREVUNCUT:%d]",aid)){cut=""}}
+        }
+        byDate:=map[string]int{}
+        for i,d:=range days{if r11Int(d,"employee_id")==id{date:=r11String(d,"date");if _,ok:=byDate[date];ok{return nil,"",fmt.Errorf("повторная дата в базе: %s",date)};byDate[date]=i}}
+        seen:=map[string]bool{}
+        year:=""
+        for _,x:=range edits{
+            if !r11DateOK(x.Date)||seen[x.Date]||x.Before==nil||x.After==nil||!r11GridPlanValid(*x.After){return nil,"",fmt.Errorf("недопустимая ячейка %s",x.Date)}
+            seen[x.Date]=true
+            if year==""{year=x.Date[:4]};if x.Date[:4]!=year{return nil,"",fmt.Errorf("изменения должны быть в одном году")}
+            if err:=r11PlanDateAllowed(e,x.Date);err!=nil{return nil,"",err}
+            if active!=nil&&(x.Date<r11String(active,"effective_date")||cut!=""&&x.Date>cut){return nil,"",fmt.Errorf("дата вне действующей редакции")}
+            if r11Bool(e,"probation")&&!r11Bool(e,"main_schedule_ready")&&r11String(e,"probation_end")!=""&&x.Date>r11String(e,"probation_end")&&(active==nil||r11String(active,"effective_date")<=r11String(e,"probation_end")){return nil,"",fmt.Errorf("дата вне испытательного периода")}
+            var d map[string]json.RawMessage
+            if pos,ok:=byDate[x.Date];ok{d=days[pos]}
+            if r11GridPlanOf(d)!=*x.Before{return nil,"",fmt.Errorf("ячейка %s изменилась; обновите график",x.Date)}
+        }
+        for _,x:=range edits{
+            pos,exists:=byDate[x.Date];var d map[string]json.RawMessage
+            if exists{d=days[pos]}else{d=map[string]json.RawMessage{};r11Put(d,"id",r11NextID(root));r11Put(d,"employee_id",id);r11Put(d,"date",x.Date)}
+            r11Put(d,"plan",x.After.Plan);r11Put(d,"plan_hours",x.After.Hours);r11Put(d,"state",x.After.State);r11Put(d,"comment",x.After.Comment)
+            r11Put(d,"updated_at",time.Now().Format(time.RFC3339))
+            if exists{days[pos]=d}else{days=append(days,d)}
+        }
+        r11SetArray(root,"days",days)
+        return map[string]any{"days":len(edits)},fmt.Sprintf("%s · %d ячеек · %s",r11String(e,"tab_no"),len(edits),r11String(body,"ChangeReason")),nil
+    })
 }
 
 func (h *controller) r11DayDelete(w http.ResponseWriter, r *http.Request) {
