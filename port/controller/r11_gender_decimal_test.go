@@ -210,10 +210,11 @@ func TestR11ProbationMainAtomicTransition(t *testing.T) {
    rev=r11Int(r11Rows(t,readR11CoreState(t,h),"graph_revisions")[1],"id")
   }
   e:=r11EmployeeTestRows(t,h)[0]
+  guard,err:=r11ShiftSourceGuard(readR11CoreState(t,h),e);if err!=nil{t.Fatal(err)}
   empty:=r11GridPlan{};free:=r11GridPlan{Plan:"В",State:"FREE"}
   edits:=[]r11GridEdit{{Date:"2026-11-04",Before:&empty,After:&free},{Date:"2026-11-05",Before:&empty,After:&free},{Date:"2026-11-06",Before:&empty,After:&free}}
   send:=func(ds []r11GridEdit,confirmed bool)int{
-   b,_:=json.Marshal(map[string]any{"employee_id":r11Int(e,"id"),"tab_no":"PMAIN","expected_updated_at":r11String(e,"updated_at"),"revision_id":rev,"schedule_type":"Тюм 16","shift_hours":11,"week_hours":40,"reason":"Окончание испытательного срока","edits":ds,"probation_main":map[string]any{"start":"2026-11-04","end":"2026-11-06","fixed_hours":8,"confirmed":confirmed}})
+   b,_:=json.Marshal(map[string]any{"employee_id":r11Int(e,"id"),"tab_no":"PMAIN","expected_updated_at":r11String(e,"updated_at"),"revision_id":rev,"schedule_type":"Тюм 16","shift_hours":11,"week_hours":40,"reason":"Окончание испытательного срока","edits":ds,"source_guard":guard,"probation_main":map[string]any{"start":"2026-11-04","end":"2026-11-06","fixed_hours":8,"confirmed":confirmed}})
    r:=callR11Core(h,http.MethodPost,"/api/autograf/shift/save",string(b));if r.Code!=200{t.Log(r.Body.String())};return r.Code
   }
   before:=readR11CoreState(t,h)
@@ -259,4 +260,18 @@ func TestR11PermanentTransferAtomicPreservesOldPlanAndFact(t *testing.T) {
  archive:=r11Rows(t,revs[0],"days_snapshot");if len(archive)!=2||r11Float(archive[1],"plan_hours")!=11{t.Fatal("old future plan lost")}
  live:=r11Rows(t,after,"days");if len(live)!=4||r11Float(live[0],"fact_hours")!=8||r11String(live[0],"comment")!="Сохранить"||r11String(live[1],"plan")!="В"{t.Fatal("fact or new plan not preserved")}
  if send(edits,true)!=400{t.Fatal("duplicated transfer accepted")}
+}
+
+
+func TestR11ShiftSourceGuardRejectsChangedFlightAndIgnoresOtherPoint(t *testing.T) {
+ h:=newR11TestController(t)
+ r11MustPost(t,h,"/api/employee/save",`{"tab_no":"GUARD","full_name":"Учебный","gender":"M","collection_point":"Тюмень"}`)
+ r11MustPost(t,h,"/api/autograf/cycle/save",`{"collection_point":"Тюмень","first":"2026-01-09","second":"2026-01-30","year":2026,"create_types":true,"name":"Тюм 9"}`)
+ emp:=r11EmployeeTestRows(t,h)[0];root:=readR11CoreState(t,h)
+ signature,err:=r11ShiftSourceGuard(root,emp);if err!=nil{t.Fatal(err)}
+ payload:=map[string]json.RawMessage{};r11Put(payload,"source_guard",signature)
+ r11MustPost(t,h,"/api/autograf/cycle/save",`{"collection_point":"Сургут","first":"2026-01-07","second":"2026-01-29","year":2026,"create_types":true,"name":"Сург 7"}`)
+ if err:=r11CheckShiftSourceGuard(readR11CoreState(t,h),payload,emp,true);err!=nil{t.Fatal(err)}
+ r11MustPost(t,h,"/api/autograf/cycle/save",`{"collection_point":"Тюмень","first":"2026-01-16","second":"2026-02-13","year":2026,"create_types":true,"name":"Тюм 16"}`)
+ if err:=r11CheckShiftSourceGuard(readR11CoreState(t,h),payload,emp,true);err==nil{t.Fatal("stale flight source accepted")}
 }

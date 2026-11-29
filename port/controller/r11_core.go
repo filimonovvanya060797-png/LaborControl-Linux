@@ -2028,6 +2028,7 @@ func (h *controller) r11ShiftBuildSave(w http.ResponseWriter, r *http.Request) {
         matches:=0
         for _,t:=range types{if r11String(t,"name")==target&&r11String(t,"collection_point")==r11String(emp,"collection_point")&&r11String(t,"active")!="false"{matches++}}
         if target==""||matches!=1{return nil,"",fmt.Errorf("вид графика отсутствует или неоднозначен")}
+        if err:=r11CheckShiftSourceGuard(root,body,emp,transition!=nil);err!=nil{return nil,"",err}
         id:=r11Int(emp,"id")
         revs,err:=r11Array(root,"graph_revisions");if err!=nil{return nil,"",err}
         notes,err:=r11Array(root,"notes");if err!=nil{return nil,"",err}
