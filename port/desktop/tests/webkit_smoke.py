@@ -287,7 +287,7 @@ SCRIPT = r"""
     shiftButton.click();
     if(!constructorPreview||constructorPreview.shift_hours!==10||constructorPreview.days['2026-01-01'].hours!==10||constructorPreview.days['2026-01-07'].hours!==0)
       throw Error('Actual constructor ignored selected 10-hour shift: '+JSON.stringify({toast:document.getElementById('toast')?.textContent,form:constructorForm,shift:val('cshifthours'),type:constructorSchedule,preview:constructorPreview&&{shift:constructorPreview.shift_hours,first:constructorPreview.days['2026-01-01'],dp:constructorPreview.days['2026-01-07']}}));
-    if(employeeShiftHours({gender:'F'})!==10||employeeShiftHours({gender:'M'})!==11||employeeShiftHours({gender:'F',shift_hours:11})!==11||employeeShiftHours({gender:'M',shift_hours:10})!==10)throw Error('Default shift must preserve explicit values');
+    if(employeeShiftHours({gender:'F'})!==10||employeeShiftHours({gender:'Ж'})!==10||employeeShiftHours({gender:'женщина'})!==10||employeeShiftHours({gender:'M'})!==11||employeeShiftHours({gender:'мужчина'})!==11||employeeShiftHours({gender:'F',shift_hours:11})!==11||employeeShiftHours({gender:'M',shift_hours:10})!==10)throw Error('Gender fallback or explicit shift preservation failed');
     const shiftAgain=document.getElementById('cshifthours');
     shiftAgain.value='11';shiftAgain.dispatchEvent(new Event('input',{bubbles:true}));
     if(constructorPreview||document.querySelector('#constructorPreviewBox button[onclick="applyConstructorPreview()"]'))
