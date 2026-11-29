@@ -544,6 +544,22 @@ func (h *controller) r11EmployeeBatch(w http.ResponseWriter,r *http.Request) {
             if id>0 { key=fmt.Sprintf("id:%d",id) }
             if touched[key] {return nil,"",fmt.Errorf("строка %d: повтор сотрудника в пакете",i+1)}
             touched[key]=true
+            if r11Bool(body,"unified"){
+                var old map[string]json.RawMessage
+                if id>0{old,_=r11FindEmployeeID(rows,id);if old==nil||!strings.EqualFold(r11String(old,"tab_no"),tab){return nil,"",fmt.Errorf("строка %d: карточка изменилась",i+1)}
+                    var expected map[string]string
+                    if json.Unmarshal(r11Raw(emp,"expected_fields"),&expected)!=nil||len(expected)==0{return nil,"",fmt.Errorf("строка %d: отсутствуют данные предварительной проверки",i+1)}
+                    for k,v:=range expected{if r11String(old,k)!=strings.TrimSpace(v){return nil,"",fmt.Errorf("строка %d: поле %s изменилось; проверьте файл заново",i+1,k)}}
+                }
+                point,typ:=r11String(old,"collection_point"),r11String(old,"schedule_type")
+                if v:=r11String(emp,"collection_point");v!=""{point=v}
+                if v:=r11String(emp,"schedule_type");v!=""{typ=v}
+                if typ!=""&&(point!=r11String(old,"collection_point")||typ!=r11String(old,"schedule_type")){
+                    types,e:=r11Array(root,"schedule_types");if e!=nil{return nil,"",e};matches:=0
+                    for _,t:=range types{if r11String(t,"name")==typ&&r11String(t,"collection_point")==point&&r11String(t,"active")!="false"{matches++}}
+                    if matches!=1{return nil,"",fmt.Errorf("строка %d: вид графика не подходит к пункту сбора",i+1)}
+                }
+            }
             var newID int64
             var created bool
             rows,newID,created,err=r11EmployeeUpsert(root,rows,emp)
