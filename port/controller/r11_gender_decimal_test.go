@@ -5,6 +5,8 @@ import (
     "fmt"
     "net/http"
     "testing"
+    "time"
+    "math"
 )
 
 func TestR11GenderImportDefaultsAndPreservation(t *testing.T) {
@@ -103,5 +105,21 @@ func TestR11FiveDayAtomicSaveAndModePreservation(t *testing.T) {
 func TestR11FiveDayNorms(t *testing.T) {
     for _,tc:=range []struct{week,normal,short float64}{{40,8,7},{36,7.2,6.2},{35,7,6},{24,4.8,3.8}} {
         if r11FiveDayNorm(8,tc.week)!=tc.normal||r11FiveDayNorm(7,tc.week)!=tc.short||r11FiveDayNorm(0,tc.week)!=0 {t.Fatalf("week %v failed",tc.week)}
+    }
+}
+
+func TestR11FiveDayOfficial2026CalendarTotals(t *testing.T) {
+    calendar:=map[string]map[string]json.RawMessage{}
+    total,working,shortened:=0.0,0,0
+    for d:=time.Date(2026,1,1,0,0,0,0,time.UTC);d.Year()==2026;d=d.AddDate(0,0,1){
+        hours,err:=r11FiveDayBaseHours(d,calendar);if err!=nil{t.Fatal(err)}
+        total+=hours
+        if hours>0{working++;if hours==7{shortened++}}
+    }
+    if total!=1972||working!=247||shortened!=4{t.Fatalf("2026 calendar mismatch: hours=%v working=%d shortened=%d",total,working,shortened)}
+    for _,tc:=range []struct{week,want float64}{{40,1972},{36,1774.4},{35,1725},{24,1181.6}}{
+        got:=0.0
+        for d:=time.Date(2026,1,1,0,0,0,0,time.UTC);d.Year()==2026;d=d.AddDate(0,0,1){base,_:=r11FiveDayBaseHours(d,calendar);got+=r11FiveDayNorm(base,tc.week)}
+        if math.Abs(got-tc.want)>0.000001{t.Fatalf("2026 week %v: got %v, want %v",tc.week,got,tc.want)}
     }
 }
