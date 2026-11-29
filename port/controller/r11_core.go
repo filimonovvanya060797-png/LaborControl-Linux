@@ -36,6 +36,8 @@ func (h *controller) r11CoreAPI(w http.ResponseWriter, r *http.Request) {
 		h.r11DaySave(w, r)
 	case "/api/autograf/five-day/save":
 		h.r11FiveDaySave(w, r)
+	case "/api/autograf/shift/save":
+		h.r11ShiftBuildSave(w, r)
 	case "/api/day/delete":
 		h.r11DayDelete(w, r)
 	case "/api/event/save":
@@ -1946,5 +1948,94 @@ func (h *controller) r11FiveDaySave(w http.ResponseWriter,r *http.Request) {
         }
         r11SetArray(root,"days",days);r11SetArray(root,"graph_versions",versions)
         return map[string]any{"days":len(input),"version_id":r11Int(version,"id")},fmt.Sprintf("%s · %d дней",r11String(e,"tab_no"),len(input)),nil
+    })
+}
+
+
+// A constructor save is a single protected logical operation. The pre-change
+// version, all plan cells, employee schedule and schedule-change record are
+// committed together. No fact or event data is rewritten.
+func (h *controller) r11ShiftBuildSave(w http.ResponseWriter, r *http.Request) {
+    h.r11Mutate(w,r,"График вахты записан",func(root map[string]json.RawMessage)(map[string]any,string,error){
+        body,err:=r11BodyMap(w,r,8<<20);if err!=nil{return nil,"",err}
+        employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
+        emp,_:=r11FindEmployeeID(employees,r11Int(body,"employee_id"))
+        if emp==nil||r11String(emp,"tab_no")!=r11String(body,"tab_no"){return nil,"",fmt.Errorf("сотрудник изменился")}
+        if r11Bool(emp,"norm_pending"){return nil,"",fmt.Errorf("не назначена недельная норма")}
+        // Reject a stale employee card rather than silently overwriting it.
+        if r11String(emp,"updated_at")!=r11String(body,"expected_updated_at"){return nil,"",fmt.Errorf("карточка сотрудника изменена; пересчитайте график")}
+        week:=r11Float(emp,"week_hours");if week<=0{week=40;if r11String(emp,"gender")=="F"{week=36}}
+        shift:=r11Float(body,"shift_hours")
+        if week!=r11Float(body,"week_hours")||(shift!=10&&shift!=11){return nil,"",fmt.Errorf("проверьте недельную норму и смену")}
+        target:=r11String(body,"schedule_type")
+        types,err:=r11Array(root,"schedule_types");if err!=nil{return nil,"",err}
+        matches:=0
+        for _,t:=range types{if r11String(t,"name")==target&&r11String(t,"collection_point")==r11String(emp,"collection_point")&&r11String(t,"active")!="false"{matches++}}
+        if target==""||matches!=1{return nil,"",fmt.Errorf("вид графика отсутствует или неоднозначен")}
+        id:=r11Int(emp,"id")
+        revs,err:=r11Array(root,"graph_revisions");if err!=nil{return nil,"",err}
+        notes,err:=r11Array(root,"notes");if err!=nil{return nil,"",err}
+        sort.SliceStable(notes,func(i,j int)bool{return r11Int(notes[i],"id")<r11Int(notes[j],"id")})
+        var active map[string]json.RawMessage
+        for _,v:=range revs{
+            if r11Int(v,"employee_id")!=id||r11String(v,"status")!="ACTIVE"{continue}
+            reason:=r11String(v,"reason");if reason==""{reason=r11String(v,"label")}
+            if r11Int(v,"number")==1&&reason=="Исходное состояние при переходе на редакции v0.9.6"{continue}
+            deleted:=false;for _,n:=range notes{if r11Int(n,"employee_id")==id&&strings.Contains(r11String(n,"text"),fmt.Sprintf("[LCREVDEL:%d]",r11Int(v,"id"))){deleted=true;break}}
+            if !deleted{if active!=nil{return nil,"",fmt.Errorf("несколько действующих редакций")};active=v}
+        }
+        if r11Int(active,"id")!=r11Int(body,"revision_id"){return nil,"",fmt.Errorf("редакция изменилась; пересчитайте график")}
+        cut:=""
+        if active!=nil{
+            aid:=r11Int(active,"id")
+            marker:=regexp.MustCompile(fmt.Sprintf("\\[LCREVCUT:%d:(\\d{4}-\\d{2}-\\d{2})\\]",aid))
+            for _,n:=range notes{if r11Int(n,"employee_id")!=id{continue};t:=r11String(n,"text");if m:=marker.FindStringSubmatch(t);m!=nil{cut=m[1]};if strings.Contains(t,fmt.Sprintf("[LCREVUNCUT:%d]",aid)){cut=""}}
+        }
+        var edits []r11GridEdit
+        if err:=json.Unmarshal(r11Raw(body,"edits"),&edits);err!=nil||len(edits)<1||len(edits)>366{return nil,"",fmt.Errorf("ожидалось от 1 до 366 дней")}
+        days,err:=r11Array(root,"days");if err!=nil{return nil,"",err}
+        byDate:=map[string]int{};for i,d:=range days{if r11Int(d,"employee_id")==id{date:=r11String(d,"date");if _,ok:=byDate[date];ok{return nil,"",fmt.Errorf("повторная дата %s",date)};byDate[date]=i}}
+        year,previous:="",""
+        for _,x:=range edits{
+            if !r11DateOK(x.Date)||x.Before==nil||x.After==nil||!r11GridPlanValid(*x.After)||x.After.Plan==""||x.After.Comment!=x.Before.Comment{return nil,"",fmt.Errorf("неверный день графика %s",x.Date)}
+            if x.After.Plan!="В"&&x.After.Plan!="ДП"&&(x.After.Hours!=shift||x.After.Plan!=strconv.FormatFloat(shift,'f',-1,64)||x.After.State!="WORK"){return nil,"",fmt.Errorf("смена не соответствует расчёту: %s",x.Date)}
+            if year==""{year=x.Date[:4]}
+            if x.Date[:4]!=year||x.Date<=previous{return nil,"",fmt.Errorf("даты должны быть уникальны и относиться к одному году")}
+            previous=x.Date
+            if err:=r11PlanDateAllowed(emp,x.Date);err!=nil{return nil,"",err}
+            if active!=nil&&(x.Date<r11String(active,"effective_date")||cut!=""&&x.Date>cut){return nil,"",fmt.Errorf("дата вне действующей редакции")}
+            if r11Bool(emp,"probation")&&!r11Bool(emp,"main_schedule_ready")&&r11String(emp,"probation_end")!=""&&x.Date>r11String(emp,"probation_end")&&(active==nil||r11String(active,"effective_date")<=r11String(emp,"probation_end")){return nil,"",fmt.Errorf("дата вне испытательного периода")}
+            var d map[string]json.RawMessage;if pos,ok:=byDate[x.Date];ok{d=days[pos]}
+            if r11GridPlanOf(d)!=*x.Before{return nil,"",fmt.Errorf("день %s изменился; пересчитайте график",x.Date)}
+        }
+        now:=time.Now().Format(time.RFC3339)
+        // Copy the previous year before mutating the live day maps.
+        snapshot:=[]map[string]json.RawMessage{}
+        for _,d:=range days{if r11Int(d,"employee_id")==id&&strings.HasPrefix(r11String(d,"date"),year+"-"){cp:=map[string]json.RawMessage{};for k,v:=range d{cp[k]=append(json.RawMessage(nil),v...)};snapshot=append(snapshot,cp)}}
+        versions,err:=r11Array(root,"graph_versions");if err!=nil{return nil,"",err}
+        reason:=r11String(body,"reason")
+        version:=map[string]json.RawMessage{}
+        y,_:=strconv.Atoi(year)
+        r11Put(version,"id",r11NextID(root));r11Put(version,"employee_id",id);r11Put(version,"year",y)
+        r11Put(version,"label","Перед построением "+edits[0].Date);r11Put(version,"reason",reason);r11Put(version,"created_at",now);r11Put(version,"days",snapshot)
+        versions=append(versions,version)
+        old:=r11String(emp,"schedule_type")
+        if old!=target||r11Bool(body,"record_schedule_change"){
+            changes,err:=r11Array(root,"schedule_changes");if err!=nil{return nil,"",err}
+            first:=edits[0].Date;hours:=0.0
+            for _,d:=range days{date:=r11String(d,"date");if r11Int(d,"employee_id")==id&&date>=first[:7]+"-01"&&date<first{hours+=r11Float(d,"plan_hours")}}
+            previousType:=old;if old==target&&active!=nil&&r11String(active,"schedule_type")!=""{previousType=r11String(active,"schedule_type")}
+            item:=map[string]json.RawMessage{};r11Put(item,"id",r11NextID(root));r11Put(item,"employee_id",id);r11Put(item,"effective_date",first);r11Put(item,"old_schedule",previousType);r11Put(item,"new_schedule",target);r11Put(item,"hours_before",hours);r11Put(item,"reason",reason);r11Put(item,"created_at",now)
+            r11SetArray(root,"schedule_changes",append(changes,item))
+        }
+        for _,x:=range edits{
+            pos,exists:=byDate[x.Date];var d map[string]json.RawMessage
+            if exists{d=days[pos]}else{d=map[string]json.RawMessage{};r11Put(d,"id",r11NextID(root));r11Put(d,"employee_id",id);r11Put(d,"date",x.Date)}
+            r11Put(d,"plan",x.After.Plan);r11Put(d,"plan_hours",x.After.Hours);r11Put(d,"state",x.After.State);r11Put(d,"comment",x.After.Comment);r11Put(d,"construction_mode","SHIFT");r11Put(d,"updated_at",now)
+            if exists{days[pos]=d}else{days=append(days,d)}
+        }
+        if old!=target||r11Float(emp,"shift_hours")!=shift{r11Put(emp,"schedule_type",target);r11Put(emp,"shift_hours",shift);r11Put(emp,"updated_at",now);r11SetArray(root,"employees",employees)}
+        r11SetArray(root,"days",days);r11SetArray(root,"graph_versions",versions)
+        return map[string]any{"days":len(edits),"version_id":r11Int(version,"id")},fmt.Sprintf("%s · %d дней · %s",r11String(emp,"tab_no"),len(edits),reason),nil
     })
 }
