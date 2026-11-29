@@ -194,3 +194,40 @@ func TestR11ShiftBatchPreservesHistoryAndRejectsInvalidTail(t *testing.T){
     if json.Unmarshal(readR11CoreState(t,h)["graph_revisions"],&revs)!=nil||len(revs)!=2{t.Fatal("revisions missing")}
     if write([]r11GridEdit{{Date:"2026-05-05",Before:&empty,After:&free}},r11Int(revs[1],"id"),r11String(r11EmployeeTestRows(t,h)[0],"updated_at"))!=200{t.Fatal("main revision continuation failed")}
 }
+
+
+// Journal #47: a failed main preview must leave no empty revision or changed fact.
+func TestR11ProbationMainAtomicTransition(t *testing.T) {
+ for _, recovery:=range []bool{false,true}{t.Run(fmt.Sprint(recovery),func(t *testing.T){
+  h:=newR11TestController(t)
+  r11MustPost(t,h,"/api/employee/save",`{"tab_no":"PMAIN","full_name":"Учебный","gender":"M","week_hours":40,"shift_hours":11,"hire_date":"2026-11-02","fire_date":"2026-11-06","collection_point":"Тюмень","schedule_type":"Тюм 16","probation":true,"probation_end":"2026-11-03"}`)
+  r11MustPost(t,h,"/api/autograf/schedule-type/save",`{"collection_point":"Тюмень","name":"Тюм 16","phase":"A","active":true}`)
+  r11MustPost(t,h,"/api/day/save",`{"TabNo":"PMAIN","Date":"2026-11-02","Plan":"11","PlanHours":11,"State":"WORK","Fact":"8","FactHours":8,"Comment":"Факт не менять"}`)
+  rev:=int64(0)
+  if recovery{
+   r11MustPost(t,h,"/api/autograf/revision/create",`{"tab_no":"PMAIN","effective_date":"2026-11-02","schedule_type":"Тюм 16","reason":"Исходный график"}`)
+   r11MustPost(t,h,"/api/autograf/revision/create",`{"tab_no":"PMAIN","effective_date":"2026-11-04","schedule_type":"Тюм 16","reason":"Окончание испытательного срока","control_date":"2026-11-03","fixed_hours":11}`)
+   rev=r11Int(r11Rows(t,readR11CoreState(t,h),"graph_revisions")[1],"id")
+  }
+  e:=r11EmployeeTestRows(t,h)[0]
+  empty:=r11GridPlan{};free:=r11GridPlan{Plan:"В",State:"FREE"}
+  edits:=[]r11GridEdit{{Date:"2026-11-04",Before:&empty,After:&free},{Date:"2026-11-05",Before:&empty,After:&free},{Date:"2026-11-06",Before:&empty,After:&free}}
+  send:=func(ds []r11GridEdit,confirmed bool)int{
+   b,_:=json.Marshal(map[string]any{"employee_id":r11Int(e,"id"),"tab_no":"PMAIN","expected_updated_at":r11String(e,"updated_at"),"revision_id":rev,"schedule_type":"Тюм 16","shift_hours":11,"week_hours":40,"reason":"Окончание испытательного срока","edits":ds,"probation_main":map[string]any{"start":"2026-11-04","end":"2026-11-06","fixed_hours":8,"confirmed":confirmed}})
+   r:=callR11Core(h,http.MethodPost,"/api/autograf/shift/save",string(b));if r.Code!=200{t.Log(r.Body.String())};return r.Code
+  }
+  before:=readR11CoreState(t,h)
+  if send(edits[:2],true)!=400||send(edits,false)!=400{t.Fatal("accepted incomplete/unconfirmed transition")}
+  bad:=append([]r11GridEdit(nil),edits...);invalid:=r11GridPlan{Plan:"9",Hours:9,State:"WORK"};bad[2].After=&invalid
+  if send(bad,true)!=400{t.Fatal("accepted invalid shift after revision preparation")}
+  after:=readR11CoreState(t,h)
+  for _,key:=range []string{"employees","days","graph_revisions","graph_versions","journal"}{if string(before[key])!=string(after[key]){t.Fatalf("failed transition mutated %s",key)}}
+  if send(edits,true)!=200{t.Fatal("valid transition rejected")}
+  after=readR11CoreState(t,h);rs:=r11Rows(t,after,"graph_revisions");days:=r11Rows(t,after,"days")
+  if len(rs)!=2||r11String(rs[0],"graph_kind")!="PROBATION"||r11String(rs[0],"period_end")!="2026-11-03"||r11String(rs[1],"graph_kind")!="MAIN_AFTER_PROBATION"||r11Float(rs[1],"fixed_hours")!=8||r11String(rs[1],"hours_source")!="CONFIRMED_FACT"||len(days)!=4||r11Float(days[0],"fact_hours")!=8||r11String(days[0],"comment")!="Факт не менять"||!r11Bool(r11EmployeeTestRows(t,h)[0],"main_schedule_ready"){t.Fatal("main transition did not preserve fact, graph or period")}
+  if recovery&&r11Int(rs[1],"id")!=rev{t.Fatal("duplicated existing main revision")}
+  archived:=r11Rows(t,rs[0],"days_snapshot");if len(archived)!=1||r11Float(archived[0],"plan_hours")!=11{t.Fatal("temporary graph lost")}
+  if send(edits,true)!=400{t.Fatal("duplicate transition accepted")}
+  rec:=callR11Core(h,http.MethodPost,"/api/autograf/revision/activate",fmt.Sprintf(`{"id":%d}`,r11Int(rs[0],"id")));if rec.Code!=400{t.Fatal("protected archive restored into live fact")}
+ })}
+}
