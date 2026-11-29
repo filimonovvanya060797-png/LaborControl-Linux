@@ -117,6 +117,12 @@ function execute(config, state) {
       el('fcsecond').value='2026-01-30';el('fcyear').value='2026';
       vm.runInContext('calcFlightCycle()',ctx);
       const first=vm.runInContext('flightCyclePreview',ctx);
+      const cycleScope=vm.runInContext(`(()=>{let types=state.data.schedule_types,cycles=state.data.flight_cycles,flights=state.data.flight_dates;try{state.data.flight_cycles=[{id:9,collection_point:'Тюмень',first_anchor:'2026-01-09',second_anchor:'2026-01-30'},{id:16,collection_point:'Тюмень',first_anchor:'2026-01-16',second_anchor:'2026-02-13'}];state.data.schedule_types=[{id:90,name:'Только цикл 9',collection_point:'Тюмень',cycle_id:9,phase:'A'},{id:160,name:'Чужой цикл 16',collection_point:'Тюмень',cycle_id:16,phase:'A'}];let text=fcScheduleMeaning({point:'Тюмень',first:'2026-01-09',second:'2026-01-30'}),fresh=fcScheduleMeaning({point:'Тюмень',first:'2026-01-10',second:'2026-01-31'});return {text,fresh}}finally{state.data.schedule_types=types;state.data.flight_cycles=cycles;state.data.flight_dates=flights}})()`,ctx);
+      assert.ok(cycleScope.text.includes('Только цикл 9'),'existing cycle must show its own type');
+      assert.ok(!cycleScope.text.includes('Чужой цикл 16'),'other cycle types must never leak into preview');
+      assert.equal(cycleScope.fresh,'','new cycle must not display existing city pairs');
+      const summaryEqual=vm.runInContext(`(()=>{let source=state.data.days;try{let e=agEmployee();state.data.days=[...source,{employee_id:e.id,date:'2026-11-20',plan:'В',plan_hours:0},{employee_id:e.id+100,date:'2026-11-20',plan:'11',plan_hours:11},{employee_id:e.id,date:'2025-11-20',plan:'11',plan_hours:11}];let baseline=JSON.stringify([graphDayMap(e,2026),sumPlan(e,2026),validateGraph(e,2026)]);let indexed=withSummaryDayLookup(()=>JSON.stringify([graphDayMap(e,2026),sumPlan(e,2026),validateGraph(e,2026)]));return baseline===indexed&&summaryDayLookup===null}finally{state.data.days=source}})()`,ctx);
+      assert.ok(summaryEqual,'summary index must preserve duplicate/order, year and employee semantics');
       assert.equal(first.gap,21,'actual training flight anchors must have 21-day gap');
       assert.equal(first.items.length,13,'2026 cycle must preview 13 flights');
       let ui=el('page').innerHTML;

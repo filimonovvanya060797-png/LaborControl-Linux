@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -136,5 +137,45 @@ func TestRVDCheckCoreStatuses(t *testing.T) {
 	r = h.buildRVDChecks(&db3, st1, 2026, 6)
 	if len(r) != 1 || r[0].Status != "Отгулы" {
 		t.Fatalf("RVD-1 rests: %+v", r)
+	}
+}
+func TestTab2PeriodIndexPreservesLastRow(t *testing.T) {
+	db := mainDB{Days: []map[string]any{
+		{"employee_id": 1, "date": "2026-05-31", "plan": "11"},
+		{"employee_id": 1, "date": "2026-06-01", "plan": "В"},
+		{"employee_id": 1, "date": "2026-06-01", "plan": "ДП"},
+		{"employee_id": 2, "date": "2026-06-30", "plan": "10"},
+		{"employee_id": 1, "date": "2026-07-01", "plan": "11"},
+	}}
+	full := dayMap(&db)
+	month := dayMapForPeriod(&db, "2026-06-01", "2026-06-30")
+	if len(month) != 2 {
+		t.Fatalf("unexpected period size: %d", len(month))
+	}
+	for _, key := range []string{dayKey(1, "2026-06-01"), dayKey(2, "2026-06-30")} {
+		if !reflect.DeepEqual(month[key], full[key]) {
+			t.Fatalf("different lookup at %s", key)
+		}
+	}
+}
+
+func TestTab2ActiveRVDIndexMatchesLinearReference(t *testing.T) {
+	db := mainDB{
+		RVD: []map[string]any{{"id": 1}, {"id": 2}, {"id": 3}, {"id": 2}, {"id": 4}},
+		Events: []map[string]any{
+			{"event_type": "RVD_CANCEL", "source_code": "RVD_CANCEL:2"},
+			{"event_type": "RVD_CANCEL", "source_code": "RVD_CANCEL:2"},
+			{"event_type": "OTHER", "source_code": "RVD_CANCEL:3"},
+			{"event_type": "RVD_CANCEL", "source_code": "RVD_CANCEL:404"},
+		},
+	}
+	var expected []map[string]any
+	for _, row := range db.RVD {
+		if !rvdCancelledMain(&db, row) {
+			expected = append(expected, row)
+		}
+	}
+	if got := activeRVDMain(&db); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("active RVD differs: got %+v want %+v", got, expected)
 	}
 }
