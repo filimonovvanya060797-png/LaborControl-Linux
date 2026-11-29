@@ -231,3 +231,32 @@ func TestR11ProbationMainAtomicTransition(t *testing.T) {
   rec:=callR11Core(h,http.MethodPost,"/api/autograf/revision/activate",fmt.Sprintf(`{"id":%d}`,r11Int(rs[0],"id")));if rec.Code!=400{t.Fatal("protected archive restored into live fact")}
  })}
 }
+
+
+func TestR11PermanentTransferAtomicPreservesOldPlanAndFact(t *testing.T) {
+ h:=newR11TestController(t)
+ r11MustPost(t,h,"/api/employee/save",`{"tab_no":"TRANSFER","full_name":"Учебный","gender":"M","week_hours":40,"shift_hours":11,"hire_date":"2026-11-01","fire_date":"2026-11-06","position":"Водитель","collection_point":"Тюмень","schedule_type":"Тюм 16"}`)
+ r11MustPost(t,h,"/api/autograf/schedule-type/save",`{"collection_point":"Тюмень","name":"Тюм 16","phase":"A","active":true}`)
+ r11MustPost(t,h,"/api/day/save",`{"TabNo":"TRANSFER","Date":"2026-11-02","Plan":"11","PlanHours":11,"State":"WORK","Fact":"8","FactHours":8,"Comment":"Сохранить"}`)
+ r11MustPost(t,h,"/api/day/save",`{"TabNo":"TRANSFER","Date":"2026-11-04","Plan":"11","PlanHours":11,"State":"WORK"}`)
+ emp:=r11EmployeeTestRows(t,h)[0]
+ old:=r11GridPlan{Plan:"11",Hours:11,State:"WORK"};empty:=r11GridPlan{};free:=r11GridPlan{Plan:"В",State:"FREE"};work:=r11GridPlan{Plan:"7.2",Hours:7.2,State:"WORK"}
+ edits:=[]r11GridEdit{{Date:"2026-11-04",Before:&old,After:&free},{Date:"2026-11-05",Before:&empty,After:&work},{Date:"2026-11-06",Before:&empty,After:&work}}
+ days:=[]map[string]any{{"date":"2026-11-04","plan":"В","hours":0,"state":"FREE"},{"date":"2026-11-05","plan":"7.2","hours":7.2,"state":"WORK"},{"date":"2026-11-06","plan":"7.2","hours":7.2,"state":"WORK"}}
+ send:=func(ds []r11GridEdit,confirmed bool)int {
+  b,_:=json.Marshal(map[string]any{"employee_id":r11Int(emp,"id"),"tab_no":"TRANSFER","expected_updated_at":r11String(emp,"updated_at"),"revision_id":0,"schedule_type":"","week_hours":36,"edits":ds,"days":days,"permanent_transfer":map[string]any{"start":"2026-11-04","end":"2026-11-06","position":"Техник","unit":"Колонна 1","collection_point":"Тюмень","week_hours":36,"norm_reason":"Учебное основание","confirmed":confirmed}})
+  rec:=callR11Core(h,http.MethodPost,"/api/autograf/five-day/save",string(b));if rec.Code!=200{t.Log(rec.Body.String())};return rec.Code
+ }
+ before:=readR11CoreState(t,h)
+ if send(edits[:2],true)!=400||send(edits,false)!=400{t.Fatal("accepted invalid transfer")}
+ bad:=append([]r11GridEdit(nil),edits...);bad[0].After=&work
+ if send(bad,true)!=400{t.Fatal("accepted mismatched plan after preparing transfer")}
+ after:=readR11CoreState(t,h)
+ for _,key:=range []string{"employees","days","graph_revisions","graph_versions","journal"}{if string(before[key])!=string(after[key]){t.Fatalf("failed transfer mutated %s",key)}}
+ if send(edits,true)!=200{t.Fatal("valid transfer rejected")}
+ after=readR11CoreState(t,h);revs:=r11Rows(t,after,"graph_revisions");current:=r11EmployeeTestRows(t,h)[0]
+ if len(revs)!=2||r11String(revs[0],"status")!="ARCHIVED"||r11String(revs[1],"graph_kind")!="PERMANENT_TRANSFER"||r11String(revs[1],"accounting_start")!="2026-11-04"||r11Float(revs[1],"fixed_hours")!=0||r11String(current,"position")!="Техник"||r11Float(current,"week_hours")!=36||r11String(current,"hire_date")!="2026-11-01"{t.Fatal("transfer metadata incorrect")}
+ archive:=r11Rows(t,revs[0],"days_snapshot");if len(archive)!=2||r11Float(archive[1],"plan_hours")!=11{t.Fatal("old future plan lost")}
+ live:=r11Rows(t,after,"days");if len(live)!=4||r11Float(live[0],"fact_hours")!=8||r11String(live[0],"comment")!="Сохранить"||r11String(live[1],"plan")!="В"{t.Fatal("fact or new plan not preserved")}
+ if send(edits,true)!=400{t.Fatal("duplicated transfer accepted")}
+}

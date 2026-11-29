@@ -246,6 +246,21 @@ function execute(config, state) {
       assert.equal(getElement('ehiretext').value,'','cross must clear text');
       assert.equal(getElement('ehire').value,'','cross must clear ISO');
     }
+    if (step.verifyProbationMain) {
+      vm.runInContext('prepareProbationMain()',ctx);
+      const draft=vm.runInContext('probationMainContext()',ctx);
+      assert.equal(draft.date,'2026-11-21');assert.equal(draft.end,'2026-11-25');assert.equal(draft.hours,'8','carry actual fact, not planned hours');
+      assert.ok(getElement('page').innerHTML.includes('Подготовка основного графика'));
+      assert.ok(getElement('page').innerHTML.includes('Следующий день после окончания испытательного срока из карточки'));
+      assert.equal(vm.runInContext("graphPeriod(constructorEmp(),2026).end",ctx),'2026-11-25');
+      assert.equal(vm.runInContext('state.data.graph_revisions.length',ctx),0,'preview action must not create empty revision');
+    }
+    if (step.verifyPermanentTransfer) {
+      vm.runInContext('startPermanentTransfer()',ctx);
+      assert.ok(getElement('page').innerHTML.includes('Новая должность'));
+      assert.ok(getElement('page').innerHTML.includes('Предварительно рассчитать новый график'));
+      assert.equal(vm.runInContext('state.data.graph_revisions.length',ctx),0,'opening transfer must not write');
+    }
     if (typeof step.verifyPage === 'function') step.verifyPage(page);
     process.stdout.write('OK '+step.label+'\n');
   }
@@ -377,6 +392,11 @@ execute([{module:'employees',incompatiblePoint:true,
     assert.ok(page.includes('Ошибок: 1'),'point import must flag one error');
   }
 }],incompatiblePoint);
+const probationTransition = fixture(true);
+Object.assign(probationTransition.data.employees[0],{hire_date:'2026-11-01',fire_date:'2026-11-25',probation:true,probation_end:'2026-11-20',gender:'M',week_hours:40});
+Object.assign(probationTransition.data.days[0],{fact:'8',fact_hours:8,plan:'11',plan_hours:11});
+execute([{module:'autograf',section:'graph',label:'prepare probation main without write',verifyProbationMain:true}],probationTransition);
+execute([{module:'autograf',section:'versions',label:'permanent transfer form without write',verifyPermanentTransfer:true}],fixture(true));
 const probationDisplay = fixture(true);
 probationDisplay.data.employees[0].probation = true;
 probationDisplay.data.employees[0].probation_end = '2027-04-14';

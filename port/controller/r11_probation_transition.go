@@ -12,6 +12,7 @@ import (
 // graph, new official graph and every planned day are committed, or none are.
 type r11ProbationTransition struct {
 	employeeID, revisionID int64
+	kind string
 }
 
 func r11EmployeeSnapshot(root map[string]json.RawMessage, revision map[string]json.RawMessage, employeeID int64, preserveInitial bool) error {
@@ -176,7 +177,9 @@ func r11PrepareProbationMain(root, body map[string]json.RawMessage, mode string)
 	r11Put(main, "updated_at", now)
 	r11SetArray(root, "graph_revisions", revs)
 	r11Put(body, "revision_id", r11Int(main, "id"))
-	return &r11ProbationTransition{employeeID: id, revisionID: r11Int(main, "id")}, nil
+	r11Put(archive, "employee_snapshot", emp)
+	r11SetArray(root, "graph_revisions", revs)
+	return &r11ProbationTransition{employeeID: id, revisionID: r11Int(main, "id"), kind: "PROBATION_MAIN"}, nil
 }
 
 func r11FinishProbationMain(root map[string]json.RawMessage, transition *r11ProbationTransition) error {
@@ -191,8 +194,10 @@ func r11FinishProbationMain(root map[string]json.RawMessage, transition *r11Prob
 	if err != nil { return err }
 	emp, _ := r11FindEmployeeID(employees, transition.employeeID)
 	if emp == nil { return fmt.Errorf("сотрудник не найден") }
-	r11Put(emp, "main_schedule_ready", true)
+	if transition.kind == "PROBATION_MAIN" { r11Put(emp, "main_schedule_ready", true) }
 	r11Put(emp, "updated_at", time.Now().Format(time.RFC3339))
+	r11Put(main, "employee_snapshot", emp)
+	r11SetArray(root, "graph_revisions", revs)
 	r11SetArray(root, "employees", employees)
 	return nil
 }

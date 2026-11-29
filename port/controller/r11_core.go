@@ -1346,6 +1346,13 @@ func (h *controller) r11VersionRestore(w http.ResponseWriter, r *http.Request) {
 		if employeeID < 1 || year < 2000 || year > 2100 {
 			return nil, "", fmt.Errorf("у версии неверный сотрудник или год")
 		}
+		revisions, err := r11Array(root, "graph_revisions")
+		if err != nil { return nil,"",err }
+		for _, rev := range revisions {
+			if r11Int(rev,"employee_id")==employeeID && r11String(rev,"status")=="ACTIVE" && r11ProtectedGraphKind(rev) {
+				return nil,"",fmt.Errorf("полный снимок года нельзя восстановить поверх самостоятельного графика; архив и факт должны остаться неизменными")
+			}
+		}
 		raw, exists := v["days"]
 		if !exists || len(raw) == 0 || string(bytes.TrimSpace(raw)) == "null" {
 			return nil, "", fmt.Errorf("у версии отсутствует снимок дней; восстановление отменено")
@@ -1444,11 +1451,17 @@ func (h *controller) r11RevisionCreate(w http.ResponseWriter, r *http.Request) {
 			return out
 		}
 		maxNo, parent := int64(0), int64(0)
+		var previousGraph map[string]json.RawMessage
 		for _, old := range rows {
 			if r11Int(old, "employee_id") != employeeID { continue }
 			if n := r11Int(old, "number"); n > maxNo { maxNo = n }
 			if strings.EqualFold(r11String(old, "status"), "ACTIVE") {
 				parent = r11Int(old, "id")
+				previousGraph = old
+				if r11ProtectedGraphKind(old) {
+					if effective <= r11String(old,"effective_date") { return nil,"",fmt.Errorf("новая редакция должна начинаться позже действующего графика") }
+					if err:=r11EmployeeSnapshot(root,old,employeeID,true);err!=nil{return nil,"",err}
+				}
 				// The archived revision is a historical snapshot. Do not replace
 				// it with the currently edited days when a new revision is created.
 				r11Put(old, "status", "ARCHIVED")
@@ -1463,6 +1476,11 @@ func (h *controller) r11RevisionCreate(w http.ResponseWriter, r *http.Request) {
 		r11Put(item, "schedule_type", r11String(body, "schedule_type"))
 		r11Put(item, "reason", r11String(body, "reason")); r11Put(item, "label", r11String(body, "label"))
 		r11Put(item, "parent_id", parent); r11Put(item, "status", "ACTIVE")
+		if r11ProtectedGraphKind(previousGraph) {
+			r11Put(item,"graph_kind","PERIOD_REVISION")
+			r11Put(item,"accounting_start",r11String(previousGraph,"accounting_start"))
+			r11Put(item,"employee_snapshot",emp)
+		}
 		now := time.Now().Format(time.RFC3339)
 		r11Put(item, "activated_at", now); r11Put(item, "created_at", now); r11Put(item, "updated_at", now)
 		r11Put(item, "days_snapshot", filter(days)); r11Put(item, "events_snapshot", filter(events))
@@ -1911,7 +1929,7 @@ func r11FiveDayNorm(base,week float64) float64 {
 func (h *controller) r11FiveDaySave(w http.ResponseWriter,r *http.Request) {
     h.r11Mutate(w,r,"График пятидневки записан",func(root map[string]json.RawMessage)(map[string]any,string,error){
         body,err:=r11BodyMap(w,r,2<<20);if err!=nil{return nil,"",err}
-        transition,err:=r11PrepareProbationMain(root,body,"FIVE_DAY");if err!=nil{return nil,"",err}
+        transition,err:=r11PrepareGraphTransition(root,body,"FIVE_DAY");if err!=nil{return nil,"",err}
         employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
         e,_:=r11FindEmployeeID(employees,r11Int(body,"employee_id"))
         if e==nil {return nil,"",fmt.Errorf("сотрудник не найден")}
@@ -1936,6 +1954,13 @@ func (h *controller) r11FiveDaySave(w http.ResponseWriter,r *http.Request) {
         for i,d:=range days{if r11Int(d,"employee_id")==employeeID{byDate[r11String(d,"date")]=i}}
         var previous string
         year:=0
+        if transition==nil {
+            revisions,err:=r11Array(root,"graph_revisions");if err!=nil{return nil,"",err}
+            for _, rev:=range revisions {
+                if r11Int(rev,"employee_id")!=employeeID||r11String(rev,"status")!="ACTIVE"||!r11ProtectedGraphKind(rev){continue}
+                for _,row:=range input {if r11String(row,"date")<r11String(rev,"effective_date"){return nil,"",fmt.Errorf("дата вне действующего графика")}}
+            }
+        }
         for _,row:=range input{
             date:=r11String(row,"date");if !r11DateOK(date){return nil,"",fmt.Errorf("неверная дата")}
             dt,_:=time.Parse("2006-01-02",date)
@@ -1988,7 +2013,7 @@ func (h *controller) r11FiveDaySave(w http.ResponseWriter,r *http.Request) {
 func (h *controller) r11ShiftBuildSave(w http.ResponseWriter, r *http.Request) {
     h.r11Mutate(w,r,"График вахты записан",func(root map[string]json.RawMessage)(map[string]any,string,error){
         body,err:=r11BodyMap(w,r,8<<20);if err!=nil{return nil,"",err}
-        transition,err:=r11PrepareProbationMain(root,body,"SHIFT");if err!=nil{return nil,"",err}
+        transition,err:=r11PrepareGraphTransition(root,body,"SHIFT");if err!=nil{return nil,"",err}
         employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
         emp,_:=r11FindEmployeeID(employees,r11Int(body,"employee_id"))
         if emp==nil||r11String(emp,"tab_no")!=r11String(body,"tab_no"){return nil,"",fmt.Errorf("сотрудник изменился")}
