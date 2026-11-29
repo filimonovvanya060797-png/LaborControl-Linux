@@ -72,6 +72,7 @@ SCRIPT = r"""
   try{
     agTab=gridEmp.tab_no;agYear=2026;agMonth=1;go('autograf');setAgSection('graph');agSetView('year');
     const key=(el,k,extra={})=>el.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true,cancelable:true,...extra}));
+    if(document.getElementById('cellplan')||document.querySelector('.cell-edit-box,.cell-edit-row')||document.getElementById('page').textContent.includes('Сохранить план'))throw Error('Redundant plan editor remains in employee graph');
     document.querySelector('[data-agdate="2026-01-01"] .day-mini').click();
     key(document.activeElement,'9');
     if(graphGridDraft?.input.value!=='9'||dayByDate('2026-01-01',gridEmp)?.plan!=='10')throw Error('First typed digit did not replace old value in draft');
@@ -95,7 +96,7 @@ SCRIPT = r"""
     if(!refused)throw Error('Invalid range was accepted');
     refused=false;try{graphGridPasteEntries(c,'2026-01-31','10\t10')}catch(_){refused=true}
     if(!refused)throw Error('Paste beyond employment accepted');
-    agSetView('month');graphGridSelect('2026-01-01');key(document.activeElement,'7');
+    agSetView('month');if(document.getElementById('cellplan')||document.querySelector('.cell-edit-box,.cell-edit-row'))throw Error('Redundant plan editor remains in month view');graphGridSelect('2026-01-01');key(document.activeElement,'7');
     if(graphGridDraft?.input.value!=='7')throw Error('Month cell keyboard editor missing');
     key(graphGridDraft.input,'Escape');
   }finally{
