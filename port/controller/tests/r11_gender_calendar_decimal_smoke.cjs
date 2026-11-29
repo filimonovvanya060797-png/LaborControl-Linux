@@ -235,6 +235,16 @@ assert.equal(timing.rows,164250);
 assert.equal(timing.matches,true);
 console.log('Journal #47 synthetic 450 employee lookup: '+JSON.stringify(timing));
 
+// Unified import: tab-only updates, legacy point files, blank preservation.
+run("state.data.employees=[{id:5,tab_no:'X1',full_name:'Тест',position:'Водитель',unit:'АК 1',gender:'F',week_hours:36,collection_point:'Тюмень',notes:'Сохранить'}];state.data.days=[];state.data.schedule_types=[];empImport={head:['Табельный №','Пункт сбора / вылета','Установленная рабочая неделя','Примечание'],rows:[['X1','Уфа','35','']]};empImportMap=autoEmpMap(empImport.head)");
+let unified=JSON.parse(run("JSON.stringify(importClassify()[0])"));
+assert.equal(unified.status,'change');assert.equal(unified.patch.collection_point,'Уфа');assert.equal(unified.patch.week_hours,35);assert.equal(unified.patch.notes,undefined);assert.equal(unified.patch.full_name,undefined);
+run("empImport={head:['Табельный №','ФИО','Подразделение','Пункт сбора / вылета','Примечание'],rows:[['X1','Тест','Другой','Уфа','служебная пометка']]};empImportMap=autoEmpMap(empImport.head)");
+unified=JSON.parse(run("JSON.stringify(importClassify()[0])"));assert.equal(unified.status,'change');assert.deepEqual(unified.patch,{collection_point:'Уфа'});
+run("empImport.rows=[['X2','','','','']]");
+assert.equal(run("importClassify()[0].status"),'error');
+console.log('Journal #47 unified importer sparse update and legacy point template: PASS');
+
 // Exercise the real asynchronous save path with a fake API; assert one render,
 // fresh selection before drawing, and unchanged server payload/history.
 (async()=>{
@@ -249,12 +259,3 @@ console.log('Journal #47 synthetic 450 employee lookup: '+JSON.stringify(timing)
 })().catch(e=>{console.error(e);process.exitCode=1});
 
 
-// Unified import: tab-only updates, legacy point files, blank preservation.
-run("state.data.employees=[{id:5,tab_no:'X1',full_name:'Тест',position:'Водитель',unit:'АК 1',gender:'F',week_hours:36,collection_point:'Тюмень',notes:'Сохранить'}];state.data.days=[];state.data.schedule_types=[];empImport={head:['Табельный №','Пункт сбора / вылета','Установленная рабочая неделя','Примечание'],rows:[['X1','Уфа','35','']]};empImportMap=autoEmpMap(empImport.head)");
-let unified=JSON.parse(run("JSON.stringify(importClassify()[0])"));
-assert.equal(unified.status,'change');assert.equal(unified.patch.collection_point,'Уфа');assert.equal(unified.patch.week_hours,35);assert.equal(unified.patch.notes,undefined);assert.equal(unified.patch.full_name,undefined);
-run("empImport={head:['Табельный №','ФИО','Подразделение','Пункт сбора / вылета','Примечание'],rows:[['X1','Тест','Другой','Уфа','служебная пометка']]};empImportMap=autoEmpMap(empImport.head)");
-unified=JSON.parse(run("JSON.stringify(importClassify()[0])"));assert.equal(unified.status,'change');assert.deepEqual(unified.patch,{collection_point:'Уфа'});
-run("empImport.rows=[['X2','','','','']]");
-assert.equal(run("importClassify()[0].status"),'error');
-console.log('Journal #47 unified importer sparse update and legacy point template: PASS');
