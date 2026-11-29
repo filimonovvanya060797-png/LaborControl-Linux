@@ -213,3 +213,37 @@ assert.equal(prior.days['2026-01-01'].plan,'11');
 assert.match(prior.phases[0].events,/19.12.2025/);
 assert.ok(!prior.warnings.some(x=>x.includes('противоположная фаза')));
 console.log('Journal #47: explicit selection and pre-anchor phase: PASS');
+
+
+// #47: transient index is equivalent to the original first-match lookup,
+// including duplicate rows, missing dates, different employees and replaced data.
+run("state.data.days=[{id:11,employee_id:1,date:'2026-01-01',plan:'10'},{id:12,employee_id:1,date:'2026-01-01',plan:'9.2'},{id:13,employee_id:2,date:'2026-01-01',plan:'11'}]");
+assert.equal(run("withGraphRenderDayLookup({id:1},()=>dayByDate('2026-01-01',{id:1}).id)"),11);
+assert.equal(run("withGraphRenderDayLookup({id:1},()=>dayByDate('2026-01-01',{id:2}).id)"),13);
+assert.equal(run("withGraphRenderDayLookup({id:1},()=>dayByDate('2026-01-02',{id:1}))"),undefined);
+assert.throws(()=>run("withGraphRenderDayLookup({id:1},()=>{throw Error('draw failed')})"));
+assert.equal(run("graphRenderDayLookup===null"),true);
+assert.equal(run("withGraphRenderDayLookup({id:1},()=>{state.data.days=[{id:14,employee_id:1,date:'2026-01-01'}];return dayByDate('2026-01-01',{id:1}).id})"),14);
+assert.equal(run("graphRenderDayLookup===null"),true);
+run("state.data.days.push({id:15,employee_id:1,date:'2026-01-02'})");
+assert.equal(run("dayByDate('2026-01-02',{id:1}).id"),15);
+
+// Compare the actual lookup on an isolated 450-person, 365-day synthetic dataset.
+// Timings are diagnostic, not wall-clock acceptance thresholds.
+const timing=JSON.parse(run("JSON.stringify((()=>{let saved=state.data.days;try{let dates=[];cEach('2026-01-01','2026-12-31',d=>dates.push(d));let rows=[];for(let id=1;id<=450;id++)for(let date of dates)rows.push({employee_id:id,date,plan:'10',plan_hours:10});state.data.days=rows;let e={id:450},a=Date.now(),slow=dates.map(d=>dayByDate(d,e)),b=Date.now(),fast=withGraphRenderDayLookup(e,()=>dates.map(d=>dayByDate(d,e))),c=Date.now();return {rows:rows.length,matches:slow.every((x,i)=>x===fast[i]),linearMs:b-a,indexedMs:c-b}}finally{state.data.days=saved}})())"));
+assert.equal(timing.rows,164250);
+assert.equal(timing.matches,true);
+console.log('Journal #47 synthetic 450 employee lookup: '+JSON.stringify(timing));
+
+// Exercise the real asynchronous save path with a fake API; assert one render,
+// fresh selection before drawing, and unchanged server payload/history.
+(async()=>{
+  const result=await run("(async()=>{let oldApi=api,oldRender=render,oldNav=renderNav,oldState=state,oldCurrent=current,oldSection=agSection,oldTab=agTab,oldYear=agYear,oldMonth=agMonth,oldDate=selectedDate,oldRange=agRange,oldUndo=graphGridUndo;try{let e={id:901,tab_no:'PERF',full_name:'Test',week_hours:36};state={data:{employees:[e],days:[]},discrepancies:[]};normalize();current='autograf';agSection='graph';agTab='PERF';agYear=2026;agMonth=1;selectedDate='2026-01-01';agRange=[selectedDate,selectedDate];graphGridUndo=[];let calls=[],draws=[],fresh=JSON.parse(JSON.stringify(state));fresh.data.days=[{employee_id:901,date:'2026-01-01',plan:'9.2',plan_hours:9.2,state:'WORK'}];api=async(url,opt)=>{calls.push({url,body:opt?.body?JSON.parse(opt.body):null});return url==='/api/state'?fresh:{ok:true}};render=()=>draws.push({date:selectedDate,month:agMonth,plan:dayByDate('2026-01-01',agEmployee())?.plan});renderNav=()=>{};let c=graphGridContext(),edit={date:'2026-01-01',before:{plan:'10',hours:10,state:'WORK',comment:''},after:{plan:'9.2',hours:9.2,state:'WORK',comment:''}};let ok=await graphGridWrite(c,[edit],'Тест','2026-01-02');return JSON.stringify({ok,calls,draws,undo:graphGridUndo.length})}finally{api=oldApi;render=oldRender;renderNav=oldNav;state=oldState;current=oldCurrent;agSection=oldSection;agTab=oldTab;agYear=oldYear;agMonth=oldMonth;selectedDate=oldDate;agRange=oldRange;graphGridUndo=oldUndo}})()");
+  const x=JSON.parse(result);
+  assert.equal(x.ok,true);
+  assert.equal(x.calls.length,2);
+  assert.equal(x.calls[0].body.GridEdits[0].after.hours,9.2);
+  assert.deepEqual(x.draws,[{date:'2026-01-02',month:1,plan:'9.2'}]);
+  assert.equal(x.undo,1);
+  console.log('Journal #47 single redraw after grid save: PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
