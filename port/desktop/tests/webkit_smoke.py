@@ -377,7 +377,24 @@ SCRIPT = r"""
   portableBackupCheck(false);
   if (!document.getElementById('portableBackupStatus').textContent.includes('Выберите файл'))
     throw Error('Backup file validation absent');
-  outcome.push({label:'portable backup controls and missing file guard',ok:true,error:''});
+  const backupInput=document.getElementById('portableBackupFile'),restoreButton=document.getElementById('portableBackupRestoreButton');
+  if(!restoreButton?.disabled)throw Error('Restore must start disabled until the selected file is verified');
+  const fileA={name:'backup-a.lcbackup',size:12},fileB={name:'backup-b.lcbackup',size:12};
+  Object.defineProperty(backupInput,'files',{configurable:true,value:[fileA]});portableBackupSelectionChanged();
+  if(!restoreButton.disabled)throw Error('New file selection enabled restore before validation');
+  let confirmCalled=false,restoreConfirm=window.confirm;window.confirm=()=>{confirmCalled=true;return true};
+  portableBackupCheck(true);window.confirm=restoreConfirm;
+  if(confirmCalled)throw Error('Restore confirmation appeared before validation');
+  portableBackupValidatedFile=fileA;portableBackupUpdateControls();
+  if(restoreButton.disabled)throw Error('Successfully validated exact file did not enable restore');
+  Object.defineProperty(backupInput,'files',{configurable:true,value:[fileB]});portableBackupSelectionChanged();
+  if(!restoreButton.disabled)throw Error('Changing selected file did not revoke validation');
+  confirmCalled=false;window.confirm=()=>{confirmCalled=true;return true};portableBackupCheck(true);window.confirm=restoreConfirm;
+  if(confirmCalled)throw Error('Changing selected file left stale restore permission');
+  if(!/^\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2}$/.test(portableBackupLocalDate('2026-11-29T05:00:00Z')))
+    throw Error('Backup timestamp must display in local DD.MM.YYYY HH:MM:SS format');
+  delete backupInput.files;portableBackupValidatedFile=null;portableBackupUpdateControls();
+  outcome.push({label:'portable backup: exact-file verification gate, file-change revocation, local timestamp',ok:true,error:''});
   go('check');
   const frame=document.querySelector('#page iframe');
   const iframe=frame?.getAttribute('src')||'';
