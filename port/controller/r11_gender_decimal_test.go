@@ -157,3 +157,40 @@ func TestR11GridAtomicEditUndoAndStaleProtection(t *testing.T) {
     if write([]r11GridEdit{{Date:"2026-01-03",Before:&empty,After:&createdPlan}},0)!=http.StatusOK{t.Fatal("empty cell write failed")}
     if write([]r11GridEdit{{Date:"2026-01-03",Before:&createdPlan,After:&empty}},0)!=http.StatusOK{t.Fatal("empty cell undo failed")}
 }
+
+
+func TestR11ShiftBatchPreservesHistoryAndRejectsInvalidTail(t *testing.T){
+    h:=newR11TestController(t)
+    for _,q:=range []struct{path,body string}{
+        {"/api/employee/save",`{"tab_no":"SHIFT-BATCH","full_name":"Учебный","gender":"M","week_hours":40,"shift_hours":11,"hire_date":"2026-02-04","collection_point":"Тюмень","probation":true,"probation_end":"2026-05-04"}`},
+        {"/api/autograf/schedule-type/save",`{"collection_point":"Тюмень","name":"Тюм 16","phase":"A","active":true}`},
+        {"/api/day/save",`{"TabNo":"SHIFT-BATCH","Date":"2026-02-04","Plan":"10","PlanHours":10,"State":"WORK","Fact":"8","FactHours":8,"Comment":"Сохранить"}`},
+    }{rec:=callR11Core(h,http.MethodPost,q.path,q.body);if rec.Code!=200{t.Fatal(rec.Body.String())}}
+    emp:=r11EmployeeTestRows(t,h)[0];id:=r11Int(emp,"id")
+    old:=r11GridPlan{Plan:"10",Hours:10,State:"WORK",Comment:"Сохранить"}
+    next:=r11GridPlan{Plan:"11",Hours:11,State:"WORK",Comment:"Сохранить"}
+    empty:=r11GridPlan{};free:=r11GridPlan{Plan:"В",State:"FREE"}
+    edits:=[]r11GridEdit{{Date:"2026-02-04",Before:&old,After:&next},{Date:"2026-02-05",Before:&empty,After:&free}}
+    write:=func(edits []r11GridEdit,rev int64,stamp string) int{
+        b,_:=json.Marshal(map[string]any{"employee_id":id,"tab_no":"SHIFT-BATCH","expected_updated_at":stamp,"revision_id":rev,"schedule_type":"Тюм 16","shift_hours":11,"week_hours":40,"reason":"Тест","edits":edits})
+        rec:=callR11Core(h,http.MethodPost,"/api/autograf/shift/save",string(b))
+        if rec.Code!=200{t.Log(rec.Body.String())};return rec.Code
+    }
+    before:=readR11CoreState(t,h)
+    bad:=append([]r11GridEdit(nil),edits...);bad[1].Date="2026-05-05"
+    if write(bad,0,r11String(emp,"updated_at"))!=400{t.Fatal("accepted outside probation")}
+    after:=readR11CoreState(t,h)
+    if string(before["days"])!=string(after["days"])||string(before["graph_versions"])!=string(after["graph_versions"]){t.Fatal("invalid batch changed days or versions")}
+    if write(edits,0,r11String(emp,"updated_at"))!=200{t.Fatal("batch failed")}
+    state:=readR11CoreState(t,h);var days,versions []map[string]json.RawMessage
+    if json.Unmarshal(state["days"],&days)!=nil||json.Unmarshal(state["graph_versions"],&versions)!=nil{t.Fatal("invalid stored data")}
+    if len(days)!=2||len(versions)!=1||r11Float(days[0],"fact_hours")!=8||r11String(days[0],"comment")!="Сохранить"||r11String(days[0],"construction_mode")!="SHIFT"||r11GridPlanOf(days[0])!=next{t.Fatal("history or fact lost")}
+    if write(edits,0,r11String(r11EmployeeTestRows(t,h)[0],"updated_at"))!=400{t.Fatal("accepted stale original plan")}
+    // An already-created, empty main revision must accept dates after probation.
+    for _,q:=range []string{`{"tab_no":"SHIFT-BATCH","effective_date":"2026-02-04","schedule_type":"Тюм 16","reason":"Исходный график"}`,`{"tab_no":"SHIFT-BATCH","effective_date":"2026-05-05","schedule_type":"Тюм 16","reason":"Окончание испытательного срока","control_date":"2026-05-04","fixed_hours":11}`}{
+        rec:=callR11Core(h,http.MethodPost,"/api/autograf/revision/create",q);if rec.Code!=200{t.Fatal(rec.Body.String())}
+    }
+    var revs []map[string]json.RawMessage
+    if json.Unmarshal(readR11CoreState(t,h)["graph_revisions"],&revs)!=nil||len(revs)!=2{t.Fatal("revisions missing")}
+    if write([]r11GridEdit{{Date:"2026-05-05",Before:&empty,After:&free}},r11Int(revs[1],"id"),r11String(r11EmployeeTestRows(t,h)[0],"updated_at"))!=200{t.Fatal("main revision continuation failed")}
+}
