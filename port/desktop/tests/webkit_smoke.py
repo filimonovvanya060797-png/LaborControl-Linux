@@ -297,6 +297,13 @@ SCRIPT = r"""
     runConstructor();
     if(constructorPreview?.shift_hours!==10||shiftSample.shift_hours!==11)
       throw Error('Preview must use 10 hours without writing employee card');
+    const legacyFemale={id:987656,tab_no:'R11-47-LEGACY-F',full_name:'Учебная сотрудница без смены',gender:'F',week_hours:36,collection_point:'Сургут',schedule_type:'',hire_date:'2025-12-25'};
+    go('employees');editEmp(legacyFemale);
+    if(document.getElementById('eshifthours')?.value!=='10'||empPayload(legacyFemale,'').shift_hours!==10)
+      throw Error('Legacy female without explicit shift must default to 10 hours in card and payload');
+    if(employeeShiftHours({...legacyFemale,shift_hours:11})!==11)
+      throw Error('Explicitly saved 11-hour female shift was overwritten by gender fallback');
+    go('autograf');setAgSection('constructor');constructorSetTab(shiftSample.tab_no);
   } finally {
     window.confirm=beforeConfirm;
     state.data.employees=state.data.employees.filter(x=>x.id!==shiftSample.id);
