@@ -685,7 +685,7 @@ type r11GridEdit struct {
     Before *r11GridPlan `json:"before"`
     After *r11GridPlan `json:"after"`
 }
-var r11GridHoursRE=regexp.MustCompile(`^(?:[12]/)?[0-9]+(?:\.[0-9]{1,3})?$`)
+var r11GridHoursRE=regexp.MustCompile(`^([12]/)?[0-9]+(\.[0-9]{1,3})?$`)
 func r11GridPlanOf(d map[string]json.RawMessage) (p r11GridPlan) {
     // Use exact strings, including existing comment whitespace.
     _=json.Unmarshal(r11Raw(d,"plan"),&p.Plan)
