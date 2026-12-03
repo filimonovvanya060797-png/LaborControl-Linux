@@ -45,7 +45,7 @@ func r11PrepareProbationMain(root, body map[string]json.RawMessage, mode string)
 		return nil, fmt.Errorf("неверные данные перехода")
 	}
 	if !r11Bool(request, "confirmed") {
-		return nil, fmt.Errorf("подтвердите фактические часы испытательного периода")
+		return nil, fmt.Errorf("подтвердите учтённые часы испытательного периода")
 	}
 	var fixed float64
 	if err := json.Unmarshal(r11Raw(request, "fixed_hours"), &fixed); err != nil || math.IsNaN(fixed) || math.IsInf(fixed, 0) || fixed < 0 || string(r11Raw(request, "fixed_hours")) == "null" {
@@ -169,7 +169,10 @@ func r11PrepareProbationMain(root, body map[string]json.RawMessage, mode string)
 	r11Put(main, "effective_date", start)
 	r11Put(main, "control_date", end)
 	r11Put(main, "fixed_hours", fixed)
-	r11Put(main, "hours_source", "CONFIRMED_FACT")
+	hoursSource := r11String(request, "hours_source")
+	if hoursSource == "" { hoursSource = "CONFIRMED_FACT" } // legacy client
+	switch hoursSource { case "CONFIRMED_FACT", "CONFIRMED_GRAPH", "MANUAL_CONFIRMED": default: return nil, fmt.Errorf("неизвестный источник учтённых часов") }
+	r11Put(main, "hours_source", hoursSource)
 	r11Put(main, "schedule_type", r11String(body, "schedule_type"))
 	r11Put(main, "construction_mode", mode)
 	r11Put(main, "reason", "Окончание испытательного срока")
