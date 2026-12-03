@@ -52,7 +52,9 @@ func r11PreparePermanentTransfer(root, body map[string]json.RawMessage, mode str
 		return nil, fmt.Errorf("проверьте норму новой должности")
 	}
 	normReason := strings.TrimSpace(r11String(req, "norm_reason"))
-	if normReason == "" || len([]rune(normReason)) > 300 { return nil, fmt.Errorf("укажите основание новой нормы") }
+	if len([]rune(normReason)) > 300 { return nil, fmt.Errorf("слишком длинное пояснение нормы") }
+	// Historical values are retained; the field is no longer required in the UI.
+	if normReason == "" { normReason = r11String(emp, "norm_reason") }
 	point := strings.TrimSpace(r11String(req, "collection_point"))
 	if mode == "SHIFT" && (point == "" || r11String(body, "schedule_type") == "") {
 		return nil, fmt.Errorf("выберите пункт сбора и вид графика")
