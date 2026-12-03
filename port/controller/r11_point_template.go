@@ -84,8 +84,8 @@ func (h *controller) r11CollectionPointTemplate(w http.ResponseWriter,r *http.Re
 func (h *controller) r11UnifiedEmployeeExport(w http.ResponseWriter,r *http.Request,employees,days []map[string]json.RawMessage){
     q:=r.URL.Query();mode:=q.Get("mode")
     if mode!="blank"&&mode!="all"&&mode!="active"&&mode!="required"&&mode!="any"&&mode!="selected"{http.Error(w,"неизвестный режим выгрузки",400);return}
-    keys:=[]string{"tab_no","full_name","position","unit","gender","week_hours","shift_hours","collection_point","schedule_type","hire_date","fire_date","probation","probation_end","norm_reason","notes"}
-    rows:=[][]string{{"Табельный №","ФИО","Должность","Подразделение","Пол","Установленная рабочая неделя","Типовая вахтовая смена","Пункт сбора / вылета","Вид графика","Дата приёма","Дата увольнения","Испытательный срок","Испытательный срок до","Основание недельной нормы","Примечание"}}
+    keys:=[]string{"tab_no","full_name","position","unit","gender","week_hours","shift_hours","collection_point","schedule_type","hire_date","fire_date","probation","probation_end","notes"}
+    rows:=[][]string{{"Табельный №","ФИО","Должность","Подразделение","Пол","Установленная рабочая неделя","Типовая вахтовая смена","Пункт сбора / вылета","Вид графика","Дата приёма","Дата увольнения","Испытательный срок","Испытательный срок до","Примечание"}}
     selected:=map[string]bool{};for _,k:=range strings.Split(q.Get("fields"),","){selected[k]=true}
     if mode=="selected"{valid:=false;for _,k:=range keys{if selected[k]{valid=true}};if !valid{http.Error(w,"выберите поля для проверки",400);return}}
     today:=time.Now().Format("2006-01-02")
@@ -104,8 +104,7 @@ func (h *controller) r11UnifiedEmployeeExport(w http.ResponseWriter,r *http.Requ
             if mode=="required"{
                 needed:=k=="tab_no"||k=="full_name"||k=="position"||k=="unit"||k=="gender"||k=="week_hours"||k=="hire_date"||
                     ((k=="collection_point"||k=="schedule_type")&&modes[r11Int(e,"id")]!="FIVE_DAY")||
-                    (k=="probation_end"&&r11Bool(e,"probation"))||
-                    (k=="norm_reason"&&r11Float(e,"week_hours")>0&&r11Float(e,"week_hours")!=36&&r11Float(e,"week_hours")!=40)
+                    (k=="probation_end"&&r11Bool(e,"probation"))
                 if needed&&blank{missing=true}
             }
         }
