@@ -149,9 +149,9 @@ func discrepancyFor(plan string, fact float64, sp, sf string) (string, string) {
 }
 
 func (h *controller) buildPlanFact(db *mainDB, year, month int) ([]tab2PlanFactBlock, []tab2Discrepancy) {
-	_, end := monthBounds(year, month)
+	start, end := monthBounds(year, month)
 	daysN, _ := strconv.Atoi(end[8:10])
-	dm := dayMap(db)
+	dm := dayMapForPeriod(db, start, end)
 	var blocks []tab2PlanFactBlock
 	var problems []tab2Discrepancy
 	for _, e := range db.Employees {
@@ -200,7 +200,7 @@ func (h *controller) buildDPChecks(db *mainDB, st tab2Store, year, month int) []
 	for _, e := range db.Employees {
 		empMap[toInt(e["id"])] = e
 	}
-	dm := dayMap(db)
+	dm := dayMapForPeriod(db, start, end)
 	sapDP := map[string]bool{}
 	for _, r := range st.SAPRecords {
 		if r.Infotype != "2002_0020" {

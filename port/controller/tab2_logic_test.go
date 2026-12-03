@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"reflect"
+	"time"
 	"strings"
 	"testing"
 )
@@ -137,4 +140,109 @@ func TestRVDCheckCoreStatuses(t *testing.T) {
 	if len(r) != 1 || r[0].Status != "Отгулы" {
 		t.Fatalf("RVD-1 rests: %+v", r)
 	}
+}
+func TestTab2PeriodIndexPreservesLastRow(t *testing.T) {
+	db := mainDB{Days: []map[string]any{
+		{"employee_id": 1, "date": "2026-05-31", "plan": "11"},
+		{"employee_id": 1, "date": "2026-06-01", "plan": "В"},
+		{"employee_id": 1, "date": "2026-06-01", "plan": "ДП"},
+		{"employee_id": 2, "date": "2026-06-30", "plan": "10"},
+		{"employee_id": 1, "date": "2026-07-01", "plan": "11"},
+	}}
+	full := dayMap(&db)
+	month := dayMapForPeriod(&db, "2026-06-01", "2026-06-30")
+	if len(month) != 2 {
+		t.Fatalf("unexpected period size: %d", len(month))
+	}
+	for _, key := range []string{dayKey(1, "2026-06-01"), dayKey(2, "2026-06-30")} {
+		if !reflect.DeepEqual(month[key], full[key]) {
+			t.Fatalf("different lookup at %s", key)
+		}
+	}
+}
+
+func TestTab2ActiveRVDIndexMatchesLinearReference(t *testing.T) {
+	db := mainDB{
+		RVD: []map[string]any{{"id": 1}, {"id": 2}, {"id": 3}, {"id": 2}, {"id": 4}},
+		Events: []map[string]any{
+			{"event_type": "RVD_CANCEL", "source_code": "RVD_CANCEL:2"},
+			{"event_type": "RVD_CANCEL", "source_code": "RVD_CANCEL:2"},
+			{"event_type": "OTHER", "source_code": "RVD_CANCEL:3"},
+			{"event_type": "RVD_CANCEL", "source_code": "RVD_CANCEL:404"},
+		},
+	}
+	var expected []map[string]any
+	for _, row := range db.RVD {
+		if !rvdCancelledMain(&db, row) {
+			expected = append(expected, row)
+		}
+	}
+	if got := activeRVDMain(&db); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("active RVD differs: got %+v want %+v", got, expected)
+	}
+}
+
+// Compare allocation and run time of building an index over the target-scale synthetic history.
+// The full scan baseline remains deliberately available; no live employee data is used.
+func BenchmarkTab2MonthlyIndex(b *testing.B) {
+	db := mainDB{Days: make([]map[string]any, 0, 450*365)}
+	dates := make([]string, 365)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range dates {
+		dates[i] = start.AddDate(0, 0, i).Format("2006-01-02")
+	}
+	for eid := 1; eid <= 450; eid++ {
+		for _, date := range dates {
+			db.Days = append(db.Days, map[string]any{"employee_id": eid, "date": date, "plan": "В"})
+		}
+	}
+	b.Run("full_year_baseline", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if got := dayMap(&db); len(got) != 450*365 {
+				b.Fatal("wrong full index length")
+			}
+		}
+	})
+	b.Run("requested_month", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if got := dayMapForPeriod(&db, "2026-06-01", "2026-06-30"); len(got) != 450*30 {
+				b.Fatal("wrong monthly index length")
+			}
+		}
+	})
+}
+
+func BenchmarkTab2ActiveRVD(b *testing.B) {
+	db := mainDB{}
+	for i := 1; i <= 1000; i++ {
+		db.RVD = append(db.RVD, map[string]any{"id": i})
+		db.Events = append(db.Events, map[string]any{"event_type": "OTHER", "source_code": fmt.Sprintf("test:%d", i)})
+		if i%2 == 0 {
+			db.Events = append(db.Events, map[string]any{"event_type": "RVD_CANCEL", "source_code": fmt.Sprintf("RVD_CANCEL:%d", i)})
+		}
+	}
+	b.Run("linear_baseline", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			n := 0
+			for _, row := range db.RVD {
+				if !rvdCancelledMain(&db, row) {
+					n++
+				}
+			}
+			if n != 500 {
+				b.Fatal("wrong baseline")
+			}
+		}
+	})
+	b.Run("indexed", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if len(activeRVDMain(&db)) != 500 {
+				b.Fatal("wrong active rows")
+			}
+		}
+	})
 }

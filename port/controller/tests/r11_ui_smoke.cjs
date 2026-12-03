@@ -71,7 +71,7 @@ function execute(config, state) {
   );
   for (const step of config) {
     errors.length=0;
-    const prepare=(step.archived ? 'graphRevisionPreviewId=10;graphRevisionPreviewData=state.data.graph_revisions[0];' : '')+(step.staleTab ? 'agTab='+JSON.stringify(step.staleTab)+';' : '')+(step.invalidEmployeeImport ? 'empImport={name:"errors.xlsx",head:["Табельный №","ФИО"],rows:[["","Без номера"]]};empImportMap={tab_no:"0",full_name:"1",position:"",unit:"",hire_date:"",fire_date:""};' : '')+(step.illustratedHelp ? 'guideSelected="employees-illustrated";guideIllustratedAnchor="excelload";' : '')+(step.incompatiblePoint ? 'empPointImport={name:"points.xlsx",head:["Табельный №","ФИО","Пункт сбора"],rows:[["990001","Тестов Иван Иванович","Уфа"]],map:{t:0,f:1,p:2,n:-1}};' : '')+(step.technicalVersion ? 'versionViewId=20;versionViewMode='+JSON.stringify(step.technicalVersion)+';' : '')+(step.lifecycleStatus ? 'employeeLifecycleStatus=function(){return '+JSON.stringify(step.lifecycleStatus)+';};' : '');
+    const prepare=(step.archived ? 'graphRevisionPreviewId=10;graphRevisionPreviewData=state.data.graph_revisions[0];' : '')+(step.staleTab ? 'agTab='+JSON.stringify(step.staleTab)+';' : '')+(step.invalidEmployeeImport ? 'empImport={name:"errors.xlsx",head:["Табельный №","ФИО"],rows:[["","Без номера"]]};empImportMap={tab_no:"0",full_name:"1",position:"",unit:"",hire_date:"",fire_date:""};' : '')+(step.illustratedHelp ? 'guideSelected="employees-illustrated";guideIllustratedAnchor="excelload";' : '')+(step.incompatiblePoint ? 'empImport={name:"points.xlsx",head:["Табельный №","ФИО","Пункт сбора"],rows:[["990001","Тестов Иван Иванович","Уфа"]]};empImportMap=autoEmpMap(empImport.head);' : '')+(step.technicalVersion ? 'versionViewId=20;versionViewMode='+JSON.stringify(step.technicalVersion)+';' : '')+(step.lifecycleStatus ? 'employeeLifecycleStatus=function(){return '+JSON.stringify(step.lifecycleStatus)+';};' : '');
     const code=prepare+'current='+JSON.stringify(step.module)+';agSection='+JSON.stringify(step.section||'graph')+';agView='+JSON.stringify(step.view||'month')+';render();';
     try {vm.runInContext(code,ctx,{filename:'render-'+step.module+'-'+(step.section||''),timeout:15000})}
     catch (error) {throw new Error(step.label+': uncaught JavaScript error: '+error.stack)}
@@ -117,6 +117,17 @@ function execute(config, state) {
       el('fcsecond').value='2026-01-30';el('fcyear').value='2026';
       vm.runInContext('calcFlightCycle()',ctx);
       const first=vm.runInContext('flightCyclePreview',ctx);
+      const cycleScope=vm.runInContext(`(()=>{let types=state.data.schedule_types,cycles=state.data.flight_cycles,flights=state.data.flight_dates;try{state.data.flight_cycles=[{id:9,collection_point:'Тюмень',first_anchor:'2026-01-09',second_anchor:'2026-01-30'},{id:16,collection_point:'Тюмень',first_anchor:'2026-01-16',second_anchor:'2026-02-13'}];state.data.schedule_types=[{id:90,name:'Только цикл 9',collection_point:'Тюмень',cycle_id:9,phase:'A'},{id:160,name:'Чужой цикл 16',collection_point:'Тюмень',cycle_id:16,phase:'A'}];let text=fcScheduleMeaning({point:'Тюмень',first:'2026-01-09',second:'2026-01-30'}),fresh=fcScheduleMeaning({point:'Тюмень',first:'2026-01-10',second:'2026-01-31'});return {text,fresh}}finally{state.data.schedule_types=types;state.data.flight_cycles=cycles;state.data.flight_dates=flights}})()`,ctx);
+      assert.ok(cycleScope.text.includes('Только цикл 9'),'existing cycle must show its own type');
+      assert.ok(!cycleScope.text.includes('Чужой цикл 16'),'other cycle types must never leak into preview');
+      assert.equal(cycleScope.fresh,'','new cycle must not display existing city pairs');
+      const compactCycle=vm.runInContext(`(()=>{let old=state.data.flight_dates,p=flightPoint,y=flightYear,ed=cycleFlightEditorId;try{flightPoint='Тюмень';flightYear=2026;cycleFlightEditorId=91;state.data.flight_dates=[{id:91,cycle_id:9,collection_point:'Тюмень',date:'2026-01-09',note:'Цикл от 09.01.2026 / 30.01.2026'},{id:92,cycle_id:9,collection_point:'Тюмень',date:'2026-01-30',note:'Цикл от 09.01.2026 / 30.01.2026'}];return flightCycleManagePanel()}finally{state.data.flight_dates=old;flightPoint=p;flightYear=y;cycleFlightEditorId=ed}})()`,ctx);
+      assert.ok(compactCycle.includes("class='cycle-flight-grid'")&&compactCycle.includes("cycle-flight-item-open"),'compact grid and expanded editor required');
+      assert.ok(compactCycle.includes("id='fcsel_91'")&&compactCycle.includes("id='fcsel_92'")&&compactCycle.includes("openCycleFlightEditor(92)")&&compactCycle.includes("saveCycleFlightMove(91)"),'compact UI must preserve all existing actions');
+      const summaryEqual=vm.runInContext(`(()=>{let source=state.data.days;try{let e=agEmployee();state.data.days=[...source,{employee_id:e.id,date:'2026-11-20',plan:'В',plan_hours:0},{employee_id:e.id+100,date:'2026-11-20',plan:'11',plan_hours:11},{employee_id:e.id,date:'2025-11-20',plan:'11',plan_hours:11}];let baseline=JSON.stringify([graphDayMap(e,2026),sumPlan(e,2026),validateGraph(e,2026)]);let indexed=withSummaryDayLookup(()=>JSON.stringify([graphDayMap(e,2026),sumPlan(e,2026),validateGraph(e,2026)]));return baseline===indexed&&summaryDayLookup===null}finally{state.data.days=source}})()`,ctx);
+      assert.ok(summaryEqual,'summary index must preserve duplicate/order, year and employee semantics');
+      const auxEqual=vm.runInContext(`(()=>{let e=agEmployee(),ev=state.data.events,rvd=state.data.rvd,notes=state.data.notes,colors=state.data.manual_colors;try{let d='2026-11-20';state.data.events=[{employee_id:e.id,date_from:d,date_to:d,event_type:'VACATION'},{employee_id:e.id,date_from:d,date_to:d,event_type:'RVD1'},{employee_id:e.id,event_type:'RVD_CANCEL',source_code:'RVD_CANCEL:41'},{employee_id:e.id+100,date_from:d,date_to:d,event_type:'SICK'}];state.data.rvd=[{id:41,employee_id:e.id,date_from:d,date_to:d,type:1},{id:42,employee_id:e.id+100,date_from:d,date_to:d,type:2}];state.data.notes=[{id:45,employee_id:e.id,date_from:d,date_to:d,text:'Заметка'}];state.data.manual_colors=[{employee_id:e.id,date:d,color:'pink'}];let sample=()=>JSON.stringify([eventsOnDate(d,e),activeRVDFor(e),cancelledRVD(e),notesOnDate(d,e),colorOnDate(d,e),visualFor(d,dayByDate(d,e))]);let expected=sample();return withGraphRenderDayLookup(e,sample)===expected&&graphRenderDayLookup===null}finally{state.data.events=ev;state.data.rvd=rvd;state.data.notes=notes;state.data.manual_colors=colors}})()`,ctx);
+      assert.ok(auxEqual,'render indexes must preserve RVD cancellations, notes, colors and visual priority');
       assert.equal(first.gap,21,'actual training flight anchors must have 21-day gap');
       assert.equal(first.items.length,13,'2026 cycle must preview 13 flights');
       let ui=el('page').innerHTML;
@@ -236,6 +247,21 @@ function execute(config, state) {
       vm.runInContext("employeeDateClear('ehire')",ctx);
       assert.equal(getElement('ehiretext').value,'','cross must clear text');
       assert.equal(getElement('ehire').value,'','cross must clear ISO');
+    }
+    if (step.verifyProbationMain) {
+      vm.runInContext('prepareProbationMain()',ctx);
+      const draft=vm.runInContext('probationMainContext()',ctx);
+      assert.equal(draft.date,'2026-11-21');assert.equal(draft.end,'2026-11-25');assert.equal(draft.hours,'8','carry actual fact, not planned hours');
+      assert.ok(getElement('page').innerHTML.includes('Подготовка основного графика'));
+      assert.ok(getElement('page').innerHTML.includes('Следующий день после окончания испытательного срока из карточки'));
+      assert.equal(vm.runInContext("graphPeriod(constructorEmp(),2026).end",ctx),'2026-11-25');
+      assert.equal(vm.runInContext('state.data.graph_revisions.length',ctx),0,'preview action must not create empty revision');
+    }
+    if (step.verifyPermanentTransfer) {
+      vm.runInContext('startPermanentTransfer()',ctx);
+      assert.ok(getElement('page').innerHTML.includes('Новая должность'));
+      assert.ok(getElement('page').innerHTML.includes('Предварительно рассчитать новый график'));
+      assert.equal(vm.runInContext('state.data.graph_revisions.length',ctx),0,'opening transfer must not write');
     }
     if (typeof step.verifyPage === 'function') step.verifyPage(page);
     process.stdout.write('OK '+step.label+'\n');
@@ -368,6 +394,11 @@ execute([{module:'employees',incompatiblePoint:true,
     assert.ok(page.includes('Ошибок: 1'),'point import must flag one error');
   }
 }],incompatiblePoint);
+const probationTransition = fixture(true);
+Object.assign(probationTransition.data.employees[0],{hire_date:'2026-11-01',fire_date:'2026-11-25',probation:true,probation_end:'2026-11-20',gender:'M',week_hours:40});
+Object.assign(probationTransition.data.days[0],{fact:'8',fact_hours:8,plan:'11',plan_hours:11});
+execute([{module:'autograf',section:'graph',label:'prepare probation main without write',verifyProbationMain:true}],probationTransition);
+execute([{module:'autograf',section:'versions',label:'permanent transfer form without write',verifyPermanentTransfer:true}],fixture(true));
 const probationDisplay = fixture(true);
 probationDisplay.data.employees[0].probation = true;
 probationDisplay.data.employees[0].probation_end = '2027-04-14';
