@@ -245,6 +245,15 @@ run("empImport.rows=[['X2','','','','']]");
 assert.equal(run("importClassify()[0].status"),'error');
 console.log('Journal #47 unified importer sparse update and legacy point template: PASS');
 
+
+// Regression #47, 02–03.12: transfer accumulator, scoped summary, group flags, note range, keyboard layouts and provisional hours.
+const qaDec=JSON.parse(run("JSON.stringify("+"(()=>{let saved=state,oldYear=agYear;try{state={data:{employees:[],days:[],graph_revisions:[],notes:[]},discrepancies:[]};normalize();agYear=2026;let e={id:9204,tab_no:'9204',week_hours:36,hire_date:'2025-12-25',schedule_type:''};state.data.employees=[e];state.data.graph_revisions=[{id:2,employee_id:9204,number:2,status:'ACTIVE',graph_kind:'PERMANENT_TRANSFER',effective_date:'2026-12-01',accounting_start:'2026-12-01'}];state.data.days=[{employee_id:9204,date:'2026-11-30',plan:'11',plan_hours:11,construction_mode:'SHIFT'},{employee_id:9204,date:'2026-12-01',plan:'7.2',plan_hours:7.2,construction_mode:'FIVE_DAY'},{employee_id:9204,date:'2026-12-02',plan:'7.2',plan_hours:7.2,construction_mode:'FIVE_DAY'}];let carry=carryHoursFromCurrentGraph(e,'2026-12-02'),zero=carryHoursFromCurrentGraph(e,'2026-12-01'),short=carryHoursFromCurrentGraph(e,'2026-12-03','2026-12-01'),needs=summaryNeedsSchedule(e,2026);state.data.days.push({employee_id:9204,date:'2026-12-03',plan:'11',plan_hours:11,construction_mode:'SHIFT'});let mixed=summaryNeedsSchedule(e,2026),none=summaryNeedsSchedule({...e,id:99},2026);let m={},flags={},issues=[];cEach('2026-06-01','2026-06-11',d=>m[d]={plan_hours:7});quarterSeriesIssues(m,'2026-06-01','2026-06-12',(...x)=>issues.push(x),flags);let note=logicalNoteDeleteText({date_from:'2026-05-03',date_to:'2026-05-07',reminder:'2026-12-15'});let p={id:9203,hire_date:'2026-02-04',probation_end:'2026-05-04',probation:true,week_hours:40};state.data.days=[{employee_id:9203,date:'2026-02-04',plan:'11',plan_hours:11,fact:'10',fact_hours:10},{employee_id:9203,date:'2026-02-05',plan:'11',plan_hours:11},{employee_id:9203,date:'2026-02-06',plan:'11',plan_hours:11,fact:'В',fact_hours:0}];let fact=probationRecordedFact(p);return {carry,zero,short,needs,mixed,none,groups:issues.length,flags:Object.keys(flags).length,note,fact,keys:[graphGridUndoKey({ctrlKey:true,key:'я'}),graphGridUndoKey({ctrlKey:true,key:'z'}),graphGridUndoKey({ctrlKey:true,code:'KeyZ'}),graphGridUndoKey({ctrlKey:true,shiftKey:true,code:'KeyZ'})]}}finally{state=saved;agYear=oldYear}})()"+")"));
+assert.equal(qaDec.carry,7.2);assert.equal(qaDec.zero,0);assert.equal(qaDec.short,7.2);
+assert.equal(qaDec.needs,false);assert.equal(qaDec.mixed,true);assert.equal(qaDec.none,true);
+assert.equal(qaDec.groups,1);assert.equal(qaDec.flags,5);assert.match(qaDec.note,/Дней: 5/);assert.match(qaDec.note,/03\.05\.2026/);
+assert.deepEqual(qaDec.fact,{count:2,planCount:1,hours:21});assert.deepEqual(qaDec.keys,[true,true,true,false]);
+console.log('Journal #47 December targeted regressions: PASS');
+
 // Exercise the real asynchronous save path with a fake API; assert one render,
 // fresh selection before drawing, and unchanged server payload/history.
 (async()=>{
