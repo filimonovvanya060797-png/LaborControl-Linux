@@ -107,5 +107,25 @@ for (const excess of [3,1.2,0.4]) {
   check('Помощник, +' + excess + ' ч',true,residual === 0 || (excess !== 3 && residual === null));
   results.at(-1).residualHours = residual;
 }
+// Изменение одной даты не отменяет встроенные данные остального года.
+run(`state.data.calendar=[{date:'2026-11-03',day_type:'OFF',norm_hours:0,source:'Ручная правка'}]`);
+check('Правка календаря на ноль', [0,1965,16], Array.from(run(`[
+  calendarDay('2026-11-03').norm_hours,employeeNorm(agEmployee(),2026),
+  vacationCalc('2026-11-03',3).reduction]`)));
+run(`state.data.calendar=[{date:'2026-11-03',day_type:'WORK',norm_hours:8,source:'Черновик'}]`);
+check('Черновик сохраняет встроенный сокращённый день', 7,run("calendarDay('2026-11-03').norm_hours"));
+run(`state.data.calendar=[];state.ag_tag='test';agSetTab('8101');selectedDate='2026-12-01';
+  state.data.days.find(x=>x.date===selectedDate).fact='1/11';makeAssistantProposal()`);
+check('Помощник обходит день с фактом',false,
+  run("assistantProposal?.changes.some(x=>x.date==='2026-12-01')"));
+check('Баланс +0,4 закрывается одним сокращением до 10,6', '10.6',run("assistantProposal?.changes[0].to"));
+run(`vacationPreview={...vacationCalc('2026-11-03',3),scope:agScope(agEmployee())};agSetTab('8102')`);
+check('Смена сотрудника сбрасывает расчёты',true,run("vacationPreview===null&&assistantProposal===null"));
+run(`vi={r:[['8102','2026-11-06','2026-11-03','']]};`);
+check('Перевёрнутый период не записывается','err',run('vrows()[0].s'));
+run(`vi={r:[['8102','2026-11-03','2026-11-06',''],['8102','2026-11-05','2026-11-10','']]};`);
+check('Обе конфликтующие строки отмечены',['over','over'],Array.from(run('vrows().map(x=>x.s)')));
+run(`vi={r:[['8102','2026-11-03','2026-11-06',''],['8101','2026-11-03','2026-11-06','']]};`);
+check('Два сотрудника на одни даты', ['ok','ok'],Array.from(run('vrows().map(x=>x.s)')));
 console.log(JSON.stringify(results,null,2));
 if (results.some(x=>!x.ok)) process.exitCode=1;
