@@ -19,12 +19,16 @@ type r11AGRow = map[string]json.RawMessage
 
 type r11AGIndex struct {
 	tag string
+	encoded []byte
 	root r11AGRow
 	days []json.RawMessage
 	byEmployee map[int64][]int
 }
 
 func (h *controller) r11AGIndexLocked(raw []byte, expected string) (*r11AGIndex, error) {
+	if idx := h.agIndex; idx != nil && (expected=="" || expected==idx.tag) && bytes.Equal(raw,idx.encoded) {
+		return idx,nil
+	}
 	tag := r11AGTag(raw)
 	if expected != "" && tag != expected {
 		return nil, fmt.Errorf("данные изменились. Обновите график и повторите расчёт")
@@ -33,7 +37,7 @@ func (h *controller) r11AGIndexLocked(raw []byte, expected string) (*r11AGIndex,
 	h.agIndex = nil
 	root, err := r11DecodeRoot(raw)
 	if err != nil { return nil, err }
-	idx := &r11AGIndex{tag:tag, root:root, byEmployee:make(map[int64][]int)}
+	idx := &r11AGIndex{tag:tag, encoded:raw, root:root, byEmployee:make(map[int64][]int)}
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, root["days"]); err != nil { return nil, err }
 	if err := json.Unmarshal(compact.Bytes(), &idx.days); err != nil { return nil, err }
@@ -43,6 +47,11 @@ func (h *controller) r11AGIndexLocked(raw []byte, expected string) (*r11AGIndex,
 		idx.byEmployee[row.ID] = append(idx.byEmployee[row.ID], i)
 	}
 	delete(root, "days")
+	if versions:=root["graph_versions"]; len(versions)>2 {
+		var slim bytes.Buffer
+		if err:=json.Compact(&slim,versions);err!=nil { return nil,err }
+		root["graph_versions"]=slim.Bytes()
+	}
 	h.agIndex = idx
 	return idx, nil
 }
@@ -158,6 +167,7 @@ func (h *controller) r11AGWrite(w http.ResponseWriter, body r11AGRow,kind,operat
 	}
 	journal,err := r11Array(root,"journal")
 	if err != nil || len(journal)==0 { http.Error(w,"Ошибка журнала",500);return }
+	local = nil // RawMessage.UnmarshalJSON may reuse the backing arrays of cached rows.
 	if err := json.Unmarshal(root["days"],&local); err != nil { r11WriteError(w,500,err);return }
 	delete(root,"days")
 	// Stage a new slice of references. Do not modify the live index on any failure.
@@ -170,11 +180,19 @@ func (h *controller) r11AGWrite(w http.ResponseWriter, body r11AGRow,kind,operat
 			all = append(all,d)
 		}
 	}
-	out := r11AGEncode(root,all,len(raw)+4096)
+	// Encoding and hashing only see staged immutable data. The old file must be
+	// backed up successfully before the new file can replace it.
+	type prepared struct { data []byte; tag string }
+	ready := make(chan prepared,1)
+	go func(){
+		out := r11AGEncode(root,all,len(raw)+4096)
+		ready <- prepared{out,r11AGTag(out)}
+	}()
 	backup,err := h.r11BackupBytesLocked(raw)
+	result := <-ready
 	if err != nil { r11WriteError(w,500,err);return }
-	if err := atomicWrite(h.mainDBPath(),out); err != nil { r11WriteError(w,500,err);return }
-	idx.tag,idx.root,idx.days = r11AGTag(out),root,all
+	if err := atomicWrite(h.mainDBPath(),result.data); err != nil { r11WriteError(w,500,err);return }
+	idx.tag,idx.root,idx.days,idx.encoded = result.tag,root,all,result.data
 	idx.byEmployee[id] = next
 	reply["ok"] = true
 	reply["backup"] = r11BackupLabel(backup)

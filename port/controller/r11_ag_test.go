@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 )
 
 func agFixture(t *testing.T) (*controller,int64) {
@@ -112,4 +113,45 @@ func TestAGGridPatchAndFactGuard(t *testing.T) {
 	agNoWrite(t,h,"/api/day/quick-save",body)
 	row:=r11Rows(t,readR11CoreState(t,h),"days")[0]
 	if r11Float(row,"fact_hours")!=8 || r11Float(row,"plan_hours")!=10 { t.Fatal("fact changed") }
+}
+
+func TestAGBackupFailureLeavesIndexAndFileIntact(t *testing.T) {
+	h,id:=agFixture(t)
+	tag:=r11String(agView(t,h),"ag_tag")
+	body:=fmt.Sprintf(`{"AGTag":%q,"TabNo":"AG1","EmployeeID":%d,"GridEdits":[{"date":"2026-12-10","before":{"plan":"11","hours":11},"after":{"plan":"10","hours":10,"state":"WORK"}}]}`,tag,id)
+	path:=filepathJoin(h.baseDir,"backups")
+	if err:=os.Rename(path,path+".old");err!=nil { t.Fatal(err) }
+	if err:=os.WriteFile(path,[]byte("blocked"),0600);err!=nil { t.Fatal(err) }
+	w:=callR11Core(h,"POST","/api/day/quick-save",body)
+	if w.Code!=500 || r11String(agView(t,h),"ag_tag")!=tag { t.Fatal("failed backup changed database") }
+	if err:=os.Remove(path);err!=nil { t.Fatal(err) }
+	if err:=os.Rename(path+".old",path);err!=nil { t.Fatal(err) }
+	r11MustPost(t,h,"/api/day/quick-save",body)
+	if r11String(r11Rows(t,readR11CoreState(t,h),"days")[0],"plan")!="10" { t.Fatal("retry failed") }
+}
+
+func TestAGRejectLateInvalidDayAndStaleArchive(t *testing.T) {
+	h,id:=agFixture(t)
+	r11MustPost(t,h,"/api/day/save",`{"TabNo":"AG1","Date":"2026-12-12","Plan":"8","PlanHours":8}`)
+	tag:=r11String(agView(t,h),"ag_tag")
+	for _,op:=range []string{"rvd","rollover"} {
+		body:=fmt.Sprintf(`{"Kind":%q,"Type":1,"Rests":{"2026-12-10":"2026-12-12"},"AGTag":%q,"TabNo":"AG1","EmployeeID":%d,"year":2026,"GridEdits":[
+		{"date":"2026-12-10","before":{"plan":"11","hours":11},"after":{"plan":"В","state":"FREE"}},
+		{"date":"2026-12-11","before":{"plan":"8","hours":8},"after":{"plan":"В","state":"FREE"}}]}`,op,tag,id)
+		agNoWrite(t,h,"/api/autograf/commit",body)
+	}
+	r11MustPost(t,h,"/api/autograf/version/create",`{"tab_no":"AG1","year":2026}`)
+	v:=r11Rows(t,readR11CoreState(t,h),"graph_versions")[0]
+	agNoWrite(t,h,"/api/autograf/version/restore",fmt.Sprintf(`{"id":%d,"AGTag":%q}`,r11Int(v,"id"),tag))
+}
+
+func TestAGCalendarOverrides(t *testing.T) {
+	date,_:=time.Parse("2006-01-02","2026-11-03")
+	row:=r11AGRow{"norm_hours":json.RawMessage("0")}
+	calendar:=map[string]r11AGRow{"2026-11-03":row}
+	for _,tc:=range []struct{source string;want float64}{{"Ручная правка",0},{"Импорт",0},{"Черновик",7}} {
+		r11Put(row,"source",tc.source)
+		v,err:=r11FiveDayBaseHours(date,calendar)
+		if err!=nil || v!=tc.want {t.Fatalf("calendar %s: %v, %v",tc.source,v,err)}
+	}
 }

@@ -229,3 +229,45 @@ func r11AGRegister(root,body,emp r11AGRow, events []r11AGRow, live map[string]r1
 	r11SetArray(root,"rvd",records)
 	return nil
 }
+
+func (h *controller) r11AGRestoreTagLocked(body r11AGRow) error {
+	expected:=r11String(body,"AGTag")
+	if expected=="" { return nil } // older clients
+	raw,err:=h.r11SourceLocked()
+	if err!=nil { return err }
+	if expected!=r11AGTag(raw) { return fmt.Errorf("данные изменились. Обновите список версий") }
+	return nil
+}
+
+// Append the UI's deletion/uncut markers to the restored notes in the same
+// transaction. Otherwise a failed second request can leave two visible versions.
+func r11AGRevisionMarkers(root,body r11AGRow, snapshot,current map[string][]r11AGRow, revisions []r11AGRow,target r11AGRow) error {
+	deleted:=r11Int(body,"RemoveRevision")
+	if deleted==0 { return nil }
+	active,_:=r11FindRecordID(revisions,deleted)
+	id:=r11Int(target,"employee_id")
+	date:=r11String(body,"MarkerDate")
+	if r11String(body,"AGTag")=="" || r11Int(active,"employee_id")!=id || r11String(active,"status")!="ACTIVE" ||
+		r11Int(target,"id")==deleted || !r11DateOK(date) {
+		return fmt.Errorf("изменились редакции. Обновите список")
+	}
+	appendMarker:=func(date,text string){
+		n:=r11AGItem(root,id,date,date)
+		r11Put(n,"text",text)
+		r11Put(n,"reminder","")
+		snapshot["notes"]=append(snapshot["notes"],n)
+	}
+	for _, n:=range current["notes"] {
+		if r11Int(n,"employee_id")!=id || !strings.Contains(r11String(n,"text"),"[LCREVDEL:") { continue }
+		if found,_:=r11FindRecordID(snapshot["notes"],r11Int(n,"id")); found==nil {
+			snapshot["notes"]=append(snapshot["notes"],n)
+		}
+	}
+	if r11Bool(body,"Uncut") {
+		start,err:=time.Parse("2006-01-02",r11String(active,"effective_date"))
+		if err!=nil { return err }
+		appendMarker(start.AddDate(0,0,-1).Format("2006-01-02"),fmt.Sprintf("Системная отметка: отменить завершение редакции [LCREVUNCUT:%d]",r11Int(target,"id")))
+	}
+	appendMarker(date,fmt.Sprintf("Системная отметка: удалена редакция №%d [LCREVDEL:%d]",r11Int(body,"DisplayNumber"),deleted))
+	return nil
+}

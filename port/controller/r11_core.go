@@ -1368,6 +1368,7 @@ func (h *controller) r11VersionRestore(w http.ResponseWriter, r *http.Request) {
 	h.r11Mutate(w, r, "Контрольная версия графика восстановлена", func(root map[string]json.RawMessage) (map[string]any, string, error) {
 		body, err := r11BodyMap(w, r, 1<<20)
 		if err != nil { return nil, "", err }
+		if err:=h.r11AGRestoreTagLocked(body);err!=nil { return nil,"",err }
 		versions, err := r11Array(root, "graph_versions")
 		if err != nil { return nil, "", err }
 		v, _ := r11FindRecordID(versions, r11Int(body, "id"))
@@ -1535,6 +1536,7 @@ func (h *controller) r11RevisionActivate(w http.ResponseWriter, r *http.Request)
 	h.r11Mutate(w, r, "Восстановлена официальная редакция графика", func(root map[string]json.RawMessage) (map[string]any, string, error) {
 		body, err := r11BodyMap(w, r, 1<<20)
 		if err != nil { return nil, "", err }
+		if err:=h.r11AGRestoreTagLocked(body);err!=nil { return nil,"",err }
 		revisions, err := r11Array(root, "graph_revisions")
 		if err != nil { return nil, "", err }
 		id := r11Int(body, "id")
@@ -1578,6 +1580,7 @@ func (h *controller) r11RevisionActivate(w http.ResponseWriter, r *http.Request)
         employeesForCutoff,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
         empForCutoff,_:=r11FindEmployeeID(employeesForCutoff,employeeID)
         if empForCutoff==nil{return nil,"",fmt.Errorf("сотрудник восстановленной редакции не найден")}
+        if err:=r11AGRevisionMarkers(root,body,snapshot,current,revisions,target);err!=nil { return nil,"",err }
         snapshot["days"],err=r11SafeRestoreDays(empForCutoff,employeeID,current["days"],snapshot["days"],"")
         if err!=nil{return nil,"",err}
 		now:=time.Now().Format(time.RFC3339)
@@ -1932,6 +1935,11 @@ func r11LatestConstructionMode(e map[string]json.RawMessage, days []map[string]j
 }
 func r11FiveDayBaseHours(date time.Time, calendar map[string]map[string]json.RawMessage) (float64,error) {
     key:=date.Format("2006-01-02")
+    // A saved override, including zero, takes precedence over the built-in day.
+    // The automatic Mon-Fri draft has no holidays and cannot override 2026.
+    if row:=calendar[key];date.Year()==2026 && row!=nil && r11String(row,"source")!="Черновик" && len(r11Raw(row,"norm_hours"))>0 {
+        return r11Float(row,"norm_hours"),nil
+    }
     if date.Year()==2026 {
         md:=date.Format("01-02")
         for _,x:=range []string{"01-01","01-02","01-03","01-04","01-05","01-06","01-07","01-08","02-23","03-08","05-01","05-09","06-12","11-04","01-09","03-09","05-11","12-31"} {
