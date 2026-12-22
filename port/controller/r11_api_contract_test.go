@@ -30,7 +30,7 @@ func TestR11OriginalFrontendHasNoUnmappedAPIEndpoints(t *testing.T) {
 			if rec.Code==http.StatusNotFound{
 				t.Fatalf("the original frontend uses %s, but the Linux Core has no handler",path)
 			}
-			if path!="/api/state"&&path!="/api/autograf/revision/get"&&path!="/api/employee/points/template.xlsx"&&path!="/api/backup/portable"&&rec.Code!=http.StatusMethodNotAllowed{
+			if path!="/api/state"&&path!="/api/autograf/revision/get"&&path!="/api/autograf/version/view"&&path!="/api/employee/points/template.xlsx"&&path!="/api/backup/portable"&&rec.Code!=http.StatusMethodNotAllowed{
 				t.Fatalf("write operation %s accepted a GET request: HTTP %d",path,rec.Code)
 			}
 		})

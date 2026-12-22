@@ -24,6 +24,10 @@ func (h *controller) r11CoreAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/state":
 		h.r11CoreState(w, r)
+	case "/api/autograf/commit":
+		h.r11AGCommit(w, r)
+	case "/api/autograf/version/view":
+		h.r11AGVersion(w, r)
 	case "/api/employee/save":
 		h.r11EmployeeSave(w, r)
 	case "/api/employee/batch":
@@ -317,15 +321,9 @@ func r11AppendJournal(root map[string]json.RawMessage, operation, details string
 }
 
 func (h *controller) r11LoadRootLocked() (map[string]json.RawMessage, error) {
-	data, err := h.readR11DataLocked()
-	if err != nil {
-		return nil, err
-	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil {
-		return nil, err
-	}
-	return root, nil
+	body, err := h.r11SourceLocked()
+	if err != nil { return nil, err }
+	return r11DecodeRoot(body)
 }
 
 func (h *controller) r11SaveRootLocked(root map[string]json.RawMessage, operation, details string) (string, error) {
@@ -387,9 +385,15 @@ func (h *controller) r11CoreState(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET only", http.StatusMethodNotAllowed)
 		return
 	}
+	if r.Header.Get("X-R11-View") == "autograf" {
+		h.r11AGState(w)
+		return
+	}
 	h.opMu.Lock()
-	root, err := h.r11LoadRootLocked()
+	raw, err := h.r11SourceLocked()
 	h.opMu.Unlock()
+	if err != nil { r11WriteError(w, 500, err); return }
+	root, err := r11DecodeRoot(raw)
 	if err != nil {
 		r11WriteError(w, http.StatusInternalServerError, err)
 		return
@@ -402,6 +406,7 @@ func (h *controller) r11CoreState(w http.ResponseWriter, r *http.Request) {
 	discrepancies := r11ComputeDiscrepancies(root)
 	writeJSON(w, map[string]any{
 		"data": json.RawMessage(data),
+		"ag_tag": r11AGTag(raw),
 		"data_path": filepath.Base(h.mainDBPath()),
 		"discrepancies": discrepancies,
 		"version": r11CoreVersion,
@@ -611,29 +616,45 @@ func r11PlanDateAllowed(emp map[string]json.RawMessage, date string) error {
     return nil
 }
 
-// A restored version may contain obsolete plan entries past the end of employment.
-// Keep any existing post-termination rows unchanged; restoring cannot add, change,
-// or erase them. Other pre-termination days may be restored normally.
-func r11SafeRestoreDays(emp map[string]json.RawMessage, employeeID int64, current, snapshot []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
-    fire := r11String(emp,"fire_date")
-    if fire=="" { return snapshot,nil }
-    historical := map[string]map[string]json.RawMessage{}
-    for _,d := range current {
-        date:=r11String(d,"date")
-        if r11Int(d,"employee_id")==employeeID && date>fire { historical[date]=d }
-    }
-    safe:=make([]map[string]json.RawMessage,0,len(snapshot)+len(historical))
-    for _,d := range snapshot {
-        date:=r11String(d,"date")
-        if r11Int(d,"employee_id")!=employeeID || date<=fire { safe=append(safe,d);continue }
-        original,exists:=historical[date]
-        if !exists { return nil,fmt.Errorf("версия содержит план за %s после увольнения: восстановление запрещено",date) }
-        before,_:=json.Marshal(original)
-        after,_:=json.Marshal(d)
-        if !bytes.Equal(before,after) { return nil,fmt.Errorf("версия изменяет исторический день %s после увольнения: восстановление запрещено",date) }
-    }
-    for _,d:=range historical { safe=append(safe,d) }
-    return safe,nil
+// Restoring the plan must never roll back a later fact or revive a deleted one.
+// Keep post-termination history immutable and limit a technical restore to its year.
+func r11SafeRestoreDays(emp map[string]json.RawMessage, employeeID int64, current, snapshot []map[string]json.RawMessage, prefix string) ([]map[string]json.RawMessage, error) {
+	fire := r11String(emp, "fire_date")
+	live := make(map[string]map[string]json.RawMessage)
+	for _, d := range current {
+		date := r11String(d, "date")
+		if r11Int(d,"employee_id") != employeeID || !strings.HasPrefix(date, prefix) { continue }
+		if live[date] != nil { return nil, fmt.Errorf("повторная дата в базе: %s", date) }
+		live[date] = d
+	}
+	safe := make([]map[string]json.RawMessage, 0, len(snapshot))
+	for _, d := range snapshot {
+		date := r11String(d, "date")
+		original := live[date]
+		if fire != "" && date > fire {
+			before, _ := json.Marshal(original)
+			after, _ := json.Marshal(d)
+			if original == nil || !bytes.Equal(before, after) {
+				return nil, fmt.Errorf("версия изменяет исторический день %s после увольнения: восстановление запрещено", date)
+			}
+			continue
+		}
+		for _, k := range []string{"fact","fact_hours","shift"} {
+			if v, ok := original[k]; ok { d[k] = v } else { delete(d,k) }
+		}
+		delete(live, date)
+		safe = append(safe, d)
+	}
+	for _, d := range current {
+		date := r11String(d, "date")
+		if r11Int(d,"employee_id") != employeeID || live[date] == nil { continue }
+		if fire != "" && date > fire {
+			safe = append(safe, d)
+		} else if r11AGHasFact(d) {
+			return nil, fmt.Errorf("в снимке нет дня %s с учтённым фактом. Восстановление отменено", date)
+		}
+	}
+	return safe, nil
 }
 
 func (h *controller) r11DaySave(w http.ResponseWriter, r *http.Request) {
@@ -725,7 +746,13 @@ func r11GridPlanValid(p r11GridPlan) bool {
     return err==nil&&h>=1&&h<=11&&math.Abs(h-p.Hours)<1e-8&&(p.State=="WORK"||p.State=="")
 }
 func (h *controller) r11GridSave(w http.ResponseWriter,r *http.Request,body map[string]json.RawMessage){
+    if r11String(body,"AGTag")!="" { h.r11FastGrid(w,body);return }
     h.r11Mutate(w,r,"Редактирование ячеек графика",func(root map[string]json.RawMessage)(map[string]any,string,error){
+        return r11ApplyGrid(root,body)
+    })
+}
+
+func r11ApplyGrid(root,body map[string]json.RawMessage)(map[string]any,string,error){
         var edits []r11GridEdit
         if err:=json.Unmarshal(r11Raw(body,"GridEdits"),&edits);err!=nil||len(edits)<1||len(edits)>366{return nil,"",fmt.Errorf("ожидалось от 1 до 366 ячеек")}
         employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
@@ -775,7 +802,6 @@ func (h *controller) r11GridSave(w http.ResponseWriter,r *http.Request,body map[
         }
         r11SetArray(root,"days",days)
         return map[string]any{"days":len(edits)},fmt.Sprintf("%s · %d ячеек · %s",r11String(e,"tab_no"),len(edits),r11String(body,"ChangeReason")),nil
-    })
 }
 
 func (h *controller) r11DayDelete(w http.ResponseWriter, r *http.Request) {
@@ -787,7 +813,7 @@ func (h *controller) r11DayDelete(w http.ResponseWriter, r *http.Request) {
         if err:=r11PlanDateAllowed(emp,date);err!=nil{return nil,"",err}
 		days,err:=r11Array(root,"days");if err!=nil{return nil,"",err}
 		kept:=days[:0];removed:=0
-		for _,d:=range days{if r11Int(d,"employee_id")==r11Int(emp,"id")&&r11String(d,"date")==date{removed++;continue};kept=append(kept,d)}
+		for _,d:=range days{if r11Int(d,"employee_id")==r11Int(emp,"id")&&r11String(d,"date")==date{if r11AGHasFact(d){return nil,"",fmt.Errorf("нельзя удалить день с учтённым фактом")};removed++;continue};kept=append(kept,d)}
 		if removed==0{return nil,"",fmt.Errorf("запись дня не найдена")}
 		r11SetArray(root,"days",kept)
 		return map[string]any{"deleted":removed},fmt.Sprintf("%s · %s",r11String(emp,"tab_no"),date),nil
@@ -1323,6 +1349,11 @@ func (h *controller) r11FlightBatch(w http.ResponseWriter, r *http.Request) {
 func (h *controller) r11VersionCreate(w http.ResponseWriter, r *http.Request) {
 	h.r11Mutate(w,r,"Контрольная версия графика создана",func(root map[string]json.RawMessage)(map[string]any,string,error){
 		body,err:=r11BodyMap(w,r,2<<20);if err!=nil{return nil,"",err}
+		return r11SnapshotPlan(root,body)
+	})
+}
+
+func r11SnapshotPlan(root,body map[string]json.RawMessage)(map[string]any,string,error){
 		employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err};emp,_:=r11FindEmployee(employees,r11String(body,"tab_no"));if emp==nil{return nil,"",fmt.Errorf("сотрудник не найден")}
 		year:=int(r11Int(body,"year"));if year<2000||year>2100{return nil,"",fmt.Errorf("неверный год")}
 		days,err:=r11Array(root,"days");if err!=nil{return nil,"",err};snapshot:=[]map[string]json.RawMessage{}
@@ -1331,7 +1362,6 @@ func (h *controller) r11VersionCreate(w http.ResponseWriter, r *http.Request) {
 		item:=map[string]json.RawMessage{};r11Put(item,"id",r11NextID(root));r11Put(item,"employee_id",r11Int(emp,"id"));r11Put(item,"year",year);r11Put(item,"label",r11String(body,"label"));r11Put(item,"reason",r11String(body,"reason"));r11Put(item,"created_at",time.Now().Format(time.RFC3339));r11Put(item,"days",snapshot)
 		rows=append(rows,item);r11SetArray(root,"graph_versions",rows)
 		return map[string]any{"id":r11Int(item,"id"),"days":len(snapshot)},fmt.Sprintf("%s · %d · %s",r11String(emp,"tab_no"),year,r11String(body,"label")),nil
-	})
 }
 
 func (h *controller) r11VersionRestore(w http.ResponseWriter, r *http.Request) {
@@ -1378,7 +1408,7 @@ func (h *controller) r11VersionRestore(w http.ResponseWriter, r *http.Request) {
 		if err != nil { return nil, "", err }
         employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
         emp,_:=r11FindEmployeeID(employees,employeeID);if emp==nil{return nil,"",fmt.Errorf("сотрудник восстановленной версии не найден")}
-        snapshot,err=r11SafeRestoreDays(emp,employeeID,days,snapshot)
+        snapshot,err=r11SafeRestoreDays(emp,employeeID,days,snapshot,prefix)
         if err!=nil{return nil,"",err}
 		kept := make([]map[string]json.RawMessage, 0, len(days)+len(snapshot))
 		keptIDs := map[int64]bool{}
@@ -1548,7 +1578,7 @@ func (h *controller) r11RevisionActivate(w http.ResponseWriter, r *http.Request)
         employeesForCutoff,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
         empForCutoff,_:=r11FindEmployeeID(employeesForCutoff,employeeID)
         if empForCutoff==nil{return nil,"",fmt.Errorf("сотрудник восстановленной редакции не найден")}
-        snapshot["days"],err=r11SafeRestoreDays(empForCutoff,employeeID,current["days"],snapshot["days"])
+        snapshot["days"],err=r11SafeRestoreDays(empForCutoff,employeeID,current["days"],snapshot["days"],"")
         if err!=nil{return nil,"",err}
 		now:=time.Now().Format(time.RFC3339)
 		for _, rev := range revisions {
