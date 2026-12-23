@@ -196,6 +196,14 @@ func (h *controller) r11AGWrite(w http.ResponseWriter, body r11AGRow,kind,operat
 	idx.byEmployee[id] = next
 	reply["ok"] = true
 	reply["backup"] = r11BackupLabel(backup)
+	// Vacation changes touch only events, the ID counter and the journal.
+	// Return their committed values, never the complete year grids.
+	if kind=="vacations" || kind=="delete_vacation" {
+		reply["vacation_patch"] = map[string]any{
+			"events":root["events"], "next_id":root["next_id"],
+			"ag_tag":idx.tag, "journal":journal[len(journal)-1],
+		}
+	}
 	if kind!="grid" { writeJSON(w,reply);return }
 	reply["patch"] = map[string]any{
 		"employee_id":id, "days":local, "next_id":root["next_id"],

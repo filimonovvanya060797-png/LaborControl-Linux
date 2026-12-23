@@ -1990,6 +1990,9 @@ func (h *controller) r11FiveDaySave(w http.ResponseWriter,r *http.Request) {
         days,err:=r11Array(root,"days");if err!=nil{return nil,"",err}
         byDate:=map[string]int{}
         for i,d:=range days{if r11Int(d,"employee_id")==employeeID{byDate[r11String(d,"date")]=i}}
+        // A vacation hides the calendar shift, but must never replace it with an off day.
+        // Only store a new base shift when no five-day plan exists or a new period starts.
+        maskedBase := make(map[string]float64)
         var previous string
         year:=0
         if transition==nil {
@@ -2011,7 +2014,17 @@ func (h *controller) r11FiveDaySave(w http.ResponseWriter,r *http.Request) {
             base,err:=r11FiveDayBaseHours(dt,calendar);if err!=nil{return nil,"",err}
             expected:=r11FiveDayNorm(base,week)
             for _,v:=range events{
-                if r11Int(v,"employee_id")==employeeID&&r11String(v,"event_type")=="VACATION"&&r11String(v,"date_from")<=date&&date<=r11String(v,"date_to"){expected=0;break}
+                if r11String(v,"event_type")=="VACATION" && r11AGOverlap(v,employeeID,date,date) {
+                    if expected<0 || expected>11 || (expected>0 && expected<1) {
+                        return nil,"",fmt.Errorf("проверьте часы календаря на %s",date)
+                    }
+                    if len(r11Raw(row,"calendar_hours"))>0 && math.Abs(r11Float(row,"calendar_hours")-expected)>0.0000001 {
+                        return nil,"",fmt.Errorf("календарь изменился на %s, пересчитайте график",date)
+                    }
+                    maskedBase[date]=expected
+                    expected=0
+                    break
+                }
             }
             var hours float64
             if err:=json.Unmarshal(r11Raw(row,"hours"),&hours);err!=nil||math.Abs(hours-expected)>0.0000001{return nil,"",fmt.Errorf("норма календаря изменилась на %s; пересчитайте график",date)}
@@ -2033,7 +2046,17 @@ func (h *controller) r11FiveDaySave(w http.ResponseWriter,r *http.Request) {
             pos,exists:=byDate[date]
             var d map[string]json.RawMessage
             if exists{d=days[pos]}else{d=map[string]json.RawMessage{};r11Put(d,"id",r11NextID(root));r11Put(d,"employee_id",employeeID);r11Put(d,"date",date)}
-            r11Put(d,"plan",r11String(row,"plan"));r11Put(d,"plan_hours",r11Float(row,"hours"));r11Put(d,"state",r11String(row,"state"));r11Put(d,"construction_mode","FIVE_DAY");r11Put(d,"updated_at",time.Now().Format(time.RFC3339))
+            plan, hours, phase := r11String(row,"plan"), r11Float(row,"hours"), r11String(row,"state")
+            if base, masked := maskedBase[date]; masked {
+                // Keep manual edits (including a deliberate В) on a pre-existing five-day schedule.
+                if transition==nil && exists && r11String(d,"construction_mode")=="FIVE_DAY" && r11String(d,"plan")!="" {
+                    continue
+                }
+                if base>0 {
+                    plan, hours, phase = strconv.FormatFloat(base,'f',-1,64), base, "WORK"
+                }
+            }
+            r11Put(d,"plan",plan);r11Put(d,"plan_hours",hours);r11Put(d,"state",phase);r11Put(d,"construction_mode","FIVE_DAY");r11Put(d,"updated_at",time.Now().Format(time.RFC3339))
             if exists{days[pos]=d}else{days=append(days,d)}
         }
         r11SetArray(root,"days",days);r11SetArray(root,"graph_versions",versions)
