@@ -1,5 +1,7 @@
 # АвтоГраф R11 · повторная проверка 23 декабря 2026 года
 
+> Исторический протокол сборки ab31161. [Результаты после исправления расчёта, отмены ОТ и индивидуальных полётов](AUTOGRAF_VACATION_FIX.md).
+
 [Код сборки](https://github.com/filimonovvanya060797-png/LaborControl-Linux/commit/ab311611a32dcfc6955ee5c35d15e4ba67503951) · [Скачать экспериментальную сборку Linux](https://github.com/filimonovvanya060797-png/LaborControl-Linux/actions/runs/51195635873/artifacts/17604543199) · [Памятка](AUTOGRAF_GUIDE.md) · [Наблюдения и замеры](qa/autograf-retest.json) · [Прежние ошибки](AUTOGRAF_RUN.md)
 
 **Сборка для учебной базы.** Ветка [PR № 48](https://github.com/filimonovvanya060797-png/LaborControl-Linux/pull/48). Контрольная версия и возврат официальной редакции сохранили поздний факт. В наборе из 12 исходных проверок теперь 12 успешных, до изменений было 7. Ещё 8 новых проверок также прошли.
