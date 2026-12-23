@@ -112,6 +112,39 @@ function execute(config, state) {
       assert.equal(getElement('flid').value,'','cancel must clear id');
     }
     if (step.verifyAutografUX) {
+      const rules=vm.runInContext(`(()=>{
+        const e=agEmployee(),before=state.data.days,events=state.data.events,results=[];
+        const rev={id:17,employee_id:e.id,status:'ACTIVE',effective_date:'2026-01-01',number:2};
+        function evaluate(plans,r,start='2026-01-01',year=2026){
+          state.data.days=plans.map((plan,i)=>({employee_id:e.id,date:cAdd(start,i),
+            plan,plan_hours:planInfo(plan).hours,state:planInfo(plan).state}));
+          const test=()=>revisionScopedValidation(e,year,r).issues
+            .filter(issue=>['daynight','rest4','6090'].includes(issue.rule))
+            .map(issue=>issue.phase?.count||issue.rule);
+          const direct=test();
+          if(JSON.stringify(withSummaryDayLookup(test))!==JSON.stringify(direct))throw Error('Несовпадение со сводом');
+          return direct;
+        }
+        try{
+          state.data.events=[];
+          for(const r of [null,rev]){
+            for(const plans of [['1/11','2/11'],['1/11','ДП','2/11'],['1/11','В','2/11'],['2/11','1/11'],
+              ['В','В','В','ДП',...Array(27).fill('11')],['В','В','В',...Array(28).fill('11')]]){
+              results.push(evaluate(plans,r));
+            }
+            for(const count of [59,60,61,89,90,91]){
+              results.push(evaluate(Array(count).fill('11'),r).filter(Number.isInteger));
+            }
+            results.push(evaluate(['1/11','ДП','2/11'],r,'2026-12-30',2027));
+            for(const year of [2026,2027]){
+              results.push(evaluate(Array(61).fill('11'),r,'2026-12-12',year).filter(Number.isInteger));
+            }
+          }
+          return results;
+        }finally{state.data.days=before;state.data.events=events}
+      })()`,ctx);
+      const expected=[['daynight'],['daynight'],[],[],[],['rest4'],[],[],[61],[89],[90],[91],['daynight'],[61],[61]];
+      assert.deepEqual(JSON.parse(JSON.stringify(rules)),[...expected,...expected],'phase and day/night rules');
       const el=getElement;
       el('fcpoint').value='Тюмень';el('fcfirst').value='2026-01-09';
       el('fcsecond').value='2026-01-30';el('fcyear').value='2026';

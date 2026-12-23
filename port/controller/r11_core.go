@@ -761,25 +761,8 @@ func r11ApplyGrid(root,body map[string]json.RawMessage)(map[string]any,string,er
         e,_:=r11FindEmployee(employees,r11String(body,"TabNo"));if e==nil||r11Int(e,"id")!=r11Int(body,"EmployeeID"){return nil,"",fmt.Errorf("сотрудник изменился")}
         id:=r11Int(e,"id")
         days,err:=r11Array(root,"days");if err!=nil{return nil,"",err}
-        revisions,err:=r11Array(root,"graph_revisions");if err!=nil{return nil,"",err}
-        notes,err:=r11Array(root,"notes");if err!=nil{return nil,"",err}
-        sort.SliceStable(notes,func(i,j int)bool{return r11Int(notes[i],"id")<r11Int(notes[j],"id")})
-        var active map[string]json.RawMessage
-        for _,v:=range revisions{
-            if r11Int(v,"employee_id")!=id||r11String(v,"status")!="ACTIVE"{continue}
-            reason:=r11String(v,"reason");if reason==""{reason=r11String(v,"label")}
-            if r11Int(v,"number")==1&&reason=="Исходное состояние при переходе на редакции v0.9.6"{continue}
-            deleted:=false
-            for _,n:=range notes{if r11Int(n,"employee_id")==id&&strings.Contains(r11String(n,"text"),fmt.Sprintf("[LCREVDEL:%d]",r11Int(v,"id"))){deleted=true;break}}
-            if !deleted {if active!=nil{return nil,"",fmt.Errorf("несколько действующих редакций")};active=v}
-        }
-        if r11Int(active,"id")!=r11Int(body,"RevisionID"){return nil,"",fmt.Errorf("редакция изменилась; откройте график заново")}
-        cut:=""
-        if active!=nil{
-            aid:=r11Int(active,"id")
-            marker:=regexp.MustCompile(fmt.Sprintf(`\[LCREVCUT:%d:(\d{4}-\d{2}-\d{2})\]`,aid))
-            for _,n:=range notes{if r11Int(n,"employee_id")!=id{continue};t:=r11String(n,"text");if m:=marker.FindStringSubmatch(t);m!=nil{cut=m[1]};if strings.Contains(t,fmt.Sprintf("[LCREVUNCUT:%d]",aid)){cut=""}}
-        }
+        active,cut,err:=r11AGActiveBounds(root,body,id)
+        if err!=nil{return nil,"",err}
         byDate:=map[string]int{}
         for i,d:=range days{if r11Int(d,"employee_id")==id{date:=r11String(d,"date");if _,ok:=byDate[date];ok{return nil,"",fmt.Errorf("повторная дата в базе: %s",date)};byDate[date]=i}}
         seen:=map[string]bool{}

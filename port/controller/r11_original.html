@@ -159,7 +159,17 @@ function daysInMonth(y,m){return new Date(y,m,0).getDate()}function iso(y,m,d){r
 // Read-only lookup scoped to a single calendar render; never retained across edits or loads.
 let graphRenderDayLookup=null;
 let summaryDayLookup=null;
-function withSummaryDayLookup(draw){let previous=summaryDayLookup;try{let source=state.data.days,byEmployee=new Map(),latestMode=new Map();for(let d of source){let list=byEmployee.get(d.employee_id);if(!list){list=[];byEmployee.set(d.employee_id,list)}list.push(d);let id=Number(d.employee_id),old=latestMode.get(id);if(!Number.isNaN(id)&&['SHIFT','FIVE_DAY'].includes(d.construction_mode)&&(!old||d.date.localeCompare(old.date)>0))latestMode.set(id,d)}summaryDayLookup={source,byEmployee,latestMode,nextDate:new Map(),plans:new Map(),norms:new Map()};return draw()}finally{summaryDayLookup=previous}}
+function withSummaryDayLookup(draw){
+ const previous=summaryDayLookup;
+ try{
+  // Переиспользуем индекс редактора. Последний тип построения нужен только
+  // для части сотрудников и пересчитывается при изменении их дней.
+  const byEmployee=agIndexedDays();
+  if(!agDayIndex.latestMode)agDayIndex.latestMode=new Map();
+  summaryDayLookup={source:state.data.days,byEmployee,latestMode:agDayIndex.latestMode,nextDate:new Map(),plans:new Map(),norms:new Map()};
+  return draw()
+ }finally{summaryDayLookup=previous}
+}
 function summaryDays(e){let lookup=summaryDayLookup;return lookup&&lookup.source===state.data.days?(lookup.byEmployee.get(e.id)||[]):state.data.days}
 function withGraphRenderDayLookup(e,draw){let previous=graphRenderDayLookup;try{if(e){let source=state.data.days,byDate=new Map(),eventSource=state.data.events,rvdSource=state.data.rvd,noteSource=state.data.notes,colorSource=state.data.manual_colors,keys=new Set(eventSource.filter(x=>x.event_type==='RVD_CANCEL').map(x=>x.source_code)),events=eventSource.filter(x=>x.employee_id===e.id),active=[],cancelled=[],colors=new Map();for(let day of source)if(day.employee_id===e.id&&!byDate.has(day.date))byDate.set(day.date,day);for(let r of rvdSource)if(r.employee_id===e.id)(keys.has('RVD_CANCEL:'+rvdKey(r))?cancelled:active).push(r);for(let c of colorSource||[])if(c.employee_id===e.id&&!colors.has(c.date))colors.set(c.date,c);graphRenderDayLookup={id:e.id,source,byDate,eventSource,rvdSource,noteSource,colorSource,events,active,cancelled,notes:(noteSource||[]).filter(x=>x.employee_id===e.id&&!isRevisionSystemMarker(x)),colors}}return draw()}finally{graphRenderDayLookup=previous}}
 function graphScopedAux(e){let a=graphRenderDayLookup;return e&&a&&a.id===e.id&&a.eventSource===state.data.events&&a.rvdSource===state.data.rvd&&a.noteSource===state.data.notes&&a.colorSource===state.data.manual_colors?a:null}
@@ -180,7 +190,7 @@ function needsDpReason(d,e=agEmployee()){let p=dayByDate(cAdd(d,-1),e);return p?
 function lcAskDp(c,d,p){if(p!=='В')return lcPut(c,'DP','');if(!needsDpReason(d)||lcDp(c))return c;let r=prompt('После ДП рабочей фазы ставится В. Укажите причину исключения (например: не допущен к работе):','');if(!r?.trim())return null;return lcPut(c,'DP',encodeURIComponent(r.trim()))}
 function learnStats(e){let z={A:0,R:0,M:0};state.data.days.filter(x=>x.employee_id===e.id).forEach(x=>{let a=lcMeta(x.comment,'A');if(z[a]!=null)z[a]++});return z}
 function learnScore(e,d){let w=new Date(d+'T00:00:00').getDay(),s=0;state.data.days.filter(x=>x.employee_id===e.id&&new Date(x.date+'T00:00:00').getDay()===w).forEach(x=>{let a=lcMeta(x.comment,'A');s+=a==='A'?2:a==='R'?-2:a==='M'?1:0});return s}
-function ruleText(r){return({hours:'Разрешены часы от 1 до 11, включая дробные до тысячных (7,3 или 1/9.2), В и ДП.',daynight:'Переход 1/N → 2/N без отдыха требует исправления.',dpwork:'После ДП, открывающего рабочую фазу, В допускается только как исключение с указанной причиной.',rest4:'Во внутреннем контроле полного месяца ожидается не менее 4 дней В/ДП.',quarter6:'Для квартального учёта после 6 рабочих дней подряд требуется отдых.',6090:'Продолжительная рабочая фаза контролируется по внутренней границе 60/90.',tail:'График не продолжается за горизонт подтверждённых самолётов.',balance:'Баланс должен быть 0 на конец учётного периода: года или квартала.',rem:'Служебное напоминание по графику требует внимания.'})[r]||'Проверка относится к правилам АвтоГрафа.'}
+function ruleText(r){return({hours:'Разрешены часы от 1 до 11, включая дробные до тысячных (7,3 или 1/9.2), В и ДП.',daynight:'Между дневной 1/N и ночной 2/N нужен выходной «В». ДП учитывается в месячном минимуме, но здесь не заменяет «В». Переход с ночной на дневную разрешён сразу.',dpwork:'После ДП, открывающего рабочую фазу, В допускается только как исключение с указанной причиной.',rest4:'Во внутреннем контроле полного месяца ожидается не менее 4 дней В/ДП.',quarter6:'Для квартального учёта после 6 рабочих дней подряд требуется отдых.',6090:'До 60 дней подтверждение не требуется. На 61–90 дней нужно подтверждение техника, свыше 90 дней требуется разрешение с указанием причины. Решение сохраняется в журнале.',tail:'График не продолжается за горизонт подтверждённых самолётов.',balance:'Баланс должен быть 0 на конец учётного периода: года или квартала.',rem:'Служебное напоминание по графику требует внимания.'})[r]||'Проверка относится к правилам АвтоГрафа.'}
 function ruleExplain(r){alert(ruleText(r))}
 function uiAudit(o,d){try{let a=JSON.parse(localStorage.lcAudit||'[]');a.unshift({time:new Date().toLocaleString('ru-RU'),operation:o,details:d,ui:1});localStorage.lcAudit=JSON.stringify(a.slice(0,500))}catch(e){}}
 function uiAudits(){try{return JSON.parse(localStorage.lcAudit||'[]')}catch(e){return[]}}
@@ -508,9 +518,9 @@ function employees(){pageTitle('Сотрудники','Карточка сотр
 // work_mode was used only in an earlier experimental build. Preserve it in stored records,
 // but construction is chosen per calculation, never in the employee card.
 function latestConstructionMode(e){
- let id=Number(e?.id);if(summaryDayLookup&&summaryDayLookup.source===state.data.days)return summaryDayLookup.latestMode.get(id)?.construction_mode||'SHIFT';
- let latest=null;for(let x of state.data.days||[])if(Number(x.employee_id)===id&&['SHIFT','FIVE_DAY'].includes(x.construction_mode)&&(!latest||x.date.localeCompare(latest.date)>0))latest=x;
- return latest?.construction_mode||'SHIFT';
+ let id=Number(e?.id),cache=summaryDayLookup?.source===state.data.days?summaryDayLookup?.latestMode:null;if(cache?.has(id))return cache.get(id);
+ let latest=null;for(let x of (cache?summaryDays(e):state.data.days)||[])if(Number(x.employee_id)===id&&['SHIFT','FIVE_DAY'].includes(x.construction_mode)&&(!latest||x.date.localeCompare(latest.date)>0))latest=x;
+ const mode=latest?.construction_mode||'SHIFT';if(cache)cache.set(id,mode);return mode;
 }
 function visibleConstructionMode(e){
  let pref=agView==='year'?String(agYear)+'-':String(agYear)+'-'+String(agMonth).padStart(2,'0')+'-';
@@ -826,7 +836,86 @@ function agValidationPlan(value){
  if(!cache.has(value))cache.set(value,planInfo(value));
  return cache.get(value)
 }
-function validateGraph(e,y){let m=graphDayMap(e,y),p=graphPeriod(e,y),z=[],f={},add=(s,t,d='',r='')=>{z.push({sev:s,msg:t,date:d,rule:r});if(d)f[d]=s==='bad'?'bad':f[d]||'warn'};for(let d in m){let x=m[d];if(x.state==='VACATION'&&x.plan==='ОТ')continue;let q=agValidationPlan(x.plan);if(!q||q.hours!==+(x.plan_hours||0))add('bad',`${formatDate(d)}: недопустимое значение.`,d,'hours')}let ds=Object.keys(m).sort();for(let d of ds){let n=cAdd(d,1);if(/^1\/(?:\d+(?:\.\d{1,3})?)$/.test(m[d]?.plan||'')&&/^2\/(?:\d+(?:\.\d{1,3})?)$/.test(m[n]?.plan||''))add('bad',`${formatDate(d)} → ${formatDate(n)}: дневная → ночная смена без В.`,n,'daynight');if(m[d]?.plan==='ДП'&&m[d]?.state==='WORK'&&m[n]?.plan==='В'){let r=lcDp(m[n]?.comment);add(r?'warn':'bad',r?`${formatDate(n)}: В после ДП — исключение: ${r}`:`${formatDate(n)}: В после ДП рабочей фазы без причины.`,n,'dpwork')}}for(let mo=1;mo<=12;mo++){let a=iso(y,mo,1),b=iso(y,mo,daysInMonth(y,mo));if(a<p.start||b>p.end)continue;let c=0,k=0;cEach(a,b,d=>{if(m[d])k++;if(m[d]?.plan==='В'||m[d]?.plan==='ДП')c++});if(k===daysInMonth(y,mo)&&c<4)add('warn',`${monthNames[mo-1]}: В/ДП ${c} дн., нужно минимум 4.`,a,'rest4')}if(e.is_quarter)quarterSeriesIssues(m,p.start,p.end,add,f);let c=0,max=0,md='';for(let d=p.start;d<=p.end;d=cAdd(d,1)){c=m[d]?.state==='WORK'?c+1:0;if(c>max){max=c;md=d}}if(max>=90)add('bad',`Рабочая фаза ${max} дней: предел 60/90.`,md,'6090');else if(max>=60)add('warn',`Рабочая фаза ${max} дней: контроль 60/90.`,md,'6090');let last=ds.filter(d=>d>=p.start&&d<=p.end).at(-1);if(last&&last<p.end)add('warn',unfilledTailText(e,last,p.end),last,'tail');if(e.is_quarter){for(let q=0;q<4;q++){let a=iso(y,q*3+1,1),b=iso(y,q*3+3,daysInMonth(y,q*3+3)),u=a<p.start?p.start:a,v=b>p.end?p.end:b;if(v<u)continue;let ph=0;cEach(u,v,d=>ph+=+(m[d]?.plan_hours||0));let nh=employeeNormRange(e,y,u,v)-vacReduction(e,y,u,v),bal=roundedBalance(ph-nh);if(Math.abs(bal)>0.000001)add('bad',`${q+1} квартал: баланс ${bal>0?'+':''}${fmt(bal)} ч, нужен 0.`,v,'balance')}}else{let bal=roundedBalance(sumPlan(e,y,p.start,p.end)-employeeNorm(e,y));if(Math.abs(bal)>0.000001)add('bad',`Баланс ${bal>0?'+':''}${fmt(bal)} ч. На конец периода нужен 0.`,p.end,'balance')}let td=todayISO();for(let d of ds){if(!m[d]?.comment)continue;let r=lcRem(m[d].comment);if(!r)continue;let n=Math.round((new Date(r+'T00:00:00')-new Date(td+'T00:00:00'))/86400000);if(n<0)add('warn',`${formatDate(d)}: просрочено напоминание ${formatDate(r)}.`,d,'rem');else if(n<=7)add('warn',`${formatDate(d)}: напоминание через ${n} дн. (${formatDate(r)}).`,d,'rem')}return{issues:z,flags:f}}
+// Общая проверка плана для исходного графика и действующей редакции.
+// ДП засчитывается при подсчёте В/ДП за месяц, но не разрешает переход в ночь.
+function agShiftChecks(e,year,revision,map,bounds,add,issues){
+ const approved=[];
+ if(!bounds.start||bounds.start>bounds.end)return approved;
+ const revisionId=Number(revision?.id)||0;
+ const previousYears=new Map();
+ function adjacent(date){
+  const y=Number(date.slice(0,4));
+  if(y===+year)return date>=bounds.start&&date<=bounds.end?map[date]:null;
+  if(!previousYears.has(y)){
+   const span=revisionBoundsFor(revision,e,y);
+   previousYears.set(y,{span,days:span.valid?graphDayMap(e,y):{}})
+  }
+  const {span,days}=previousYears.get(y);
+  return date>=span.start&&date<=span.end?days[date]:null
+ }
+ function checkPhase(first,last,count){
+  if(first===bounds.start)for(let d=cAdd(first,-1);adjacent(d)?.state==='WORK';d=cAdd(d,-1)){first=d;count++}
+  if(last===bounds.end)for(let d=cAdd(last,1);adjacent(d)?.state==='WORK';d=cAdd(d,1)){last=d;count++}
+  if(count<=60)return;
+  const phase={first,last,count};
+  const decision=(state.data.ag_phase_approvals||[]).find(x=>x.employee_id===e.id&&x.revision_id===revisionId&&x.date_from===first&&x.date_to===last&&x.days===count&&(count<=90||x.reason?.trim()));
+  const label=`Вахта ${formatDate(first)} — ${formatDate(last)} · ${count} дн.`;
+  if(decision){approved.push(label+' Подтверждено техником.'+(decision.reason?' Причина: '+decision.reason:''));return}
+  add('warn',label+(count>90?' Превышено 90 дней. Требуется разрешение техника с причиной.':' Требуется подтверждение техника.'),last>bounds.end?bounds.end:last,'6090');
+  issues[issues.length-1].phase=phase
+ }
+ let first='',last='',count=0,dayShift='';
+ // Проверяем границу года, только если есть план в начале периода.
+ if(map[bounds.start]&&bounds.start.endsWith('-01-01')){
+  for(let d=cAdd(bounds.start,-1);;d=cAdd(d,-1)){
+   const prev=String(adjacent(d)?.plan||'');
+   if(!prev||prev==='В'||prev.startsWith('2/'))break;
+   if(prev.startsWith('1/')){dayShift=d;break}
+  }
+ }
+ for(let d=bounds.start;d<=bounds.end;d=cAdd(d,1)){
+  const row=map[d],plan=String(row?.plan||'');
+  if(!plan||plan==='В')dayShift='';
+  else if(plan.startsWith('1/'))dayShift=d;
+  else if(plan.startsWith('2/')&&dayShift){
+   add('bad',`${formatDate(dayShift)} → ${formatDate(d)}: перед ночной сменой нужен выходной «В». ДП его не заменяет.`,d,'daynight');
+   dayShift=''
+  }
+  if(row?.state==='WORK'){
+   if(!count)first=d;
+   last=d;count++
+  }else if(count){checkPhase(first,last,count);count=0}
+ }
+ if(count)checkPhase(first,last,count);
+ return approved
+}
+let agApproving=false;
+async function agApprovePhase(index){
+ if(agApproving)return;
+ const e=agEmployee(),scope=agScope(e);
+ try{
+  agCheckScope(scope,e);
+  const item=validateGraph(e,agYear).issues[index]?.phase;
+  if(!item)throw Error('Обновите график и проверьте период.');
+  const label=`Таб. № ${scope.tab}, ${formatDate(item.first)} — ${formatDate(item.last)} (${item.count} дн.)`;
+  agApproving=true;
+  let reason='';
+  if(item.count>90){
+   const input=prompt(label+'\nУкажите причину разрешения вахты более 90 дней (до 500 символов).');
+   if(input===null)return;
+   reason=input.trim();
+   if(!reason||Array.from(reason).length>500)throw Error('Укажите причину от 1 до 500 символов.')
+  }
+  if(!await lcConfirm(label+(reason?'\nПричина: '+reason:'')+'\nРешение будет записано в журнал.',{
+   title:item.count>90?'Разрешить вахту более 90 дней?':'Подтвердить продолжительность вахты?',
+   accept:item.count>90?'Разрешить':'Подтвердить'}))return;
+  agCheckScope(scope,agEmployee());
+  await agCommit('phase_approval',e,[],{DateFrom:item.first,DateTo:item.last,Reason:reason});
+  await load();toast('Подтверждение записано в журнал.')
+ }catch(err){toast(err.message,true)}finally{agApproving=false}
+}
+
+function validateGraph(e,y){let m=graphDayMap(e,y),p=graphPeriod(e,y),z=[],f={},add=(s,t,d='',r='')=>{z.push({sev:s,msg:t,date:d,rule:r});if(d)f[d]=s==='bad'?'bad':f[d]||'warn'};for(let d in m){let x=m[d];if(x.state==='VACATION'&&x.plan==='ОТ')continue;let q=agValidationPlan(x.plan);if(!q||q.hours!==+(x.plan_hours||0))add('bad',`${formatDate(d)}: недопустимое значение.`,d,'hours')}let ds=Object.keys(m).sort();for(let d of ds){let n=cAdd(d,1);if(m[d]?.plan==='ДП'&&m[d]?.state==='WORK'&&m[n]?.plan==='В'){let r=lcDp(m[n]?.comment);add(r?'warn':'bad',r?`${formatDate(n)}: В после ДП — исключение: ${r}`:`${formatDate(n)}: В после ДП рабочей фазы без причины.`,n,'dpwork')}}for(let mo=1;mo<=12;mo++){let a=iso(y,mo,1),b=iso(y,mo,daysInMonth(y,mo));if(a<p.start||b>p.end)continue;let c=0,k=0;cEach(a,b,d=>{if(m[d])k++;if(m[d]?.plan==='В'||m[d]?.plan==='ДП')c++});if(k===daysInMonth(y,mo)&&c<4)add('warn',`${monthNames[mo-1]}: В/ДП ${c} дн., нужно минимум 4.`,a,'rest4')}if(e.is_quarter)quarterSeriesIssues(m,p.start,p.end,add,f);const approved=agShiftChecks(e,y,null,m,p,add,z);let last=ds.filter(d=>d>=p.start&&d<=p.end).at(-1);if(last&&last<p.end)add('warn',unfilledTailText(e,last,p.end),last,'tail');if(e.is_quarter){for(let q=0;q<4;q++){let a=iso(y,q*3+1,1),b=iso(y,q*3+3,daysInMonth(y,q*3+3)),u=a<p.start?p.start:a,v=b>p.end?p.end:b;if(v<u)continue;let ph=0;cEach(u,v,d=>ph+=+(m[d]?.plan_hours||0));let nh=employeeNormRange(e,y,u,v)-vacReduction(e,y,u,v),bal=roundedBalance(ph-nh);if(Math.abs(bal)>0.000001)add('bad',`${q+1} квартал: баланс ${bal>0?'+':''}${fmt(bal)} ч, нужен 0.`,v,'balance')}}else{let bal=roundedBalance(sumPlan(e,y,p.start,p.end)-employeeNorm(e,y));if(Math.abs(bal)>0.000001)add('bad',`Баланс ${bal>0?'+':''}${fmt(bal)} ч. На конец периода нужен 0.`,p.end,'balance')}let td=todayISO();for(let d of ds){if(!m[d]?.comment)continue;let r=lcRem(m[d].comment);if(!r)continue;let n=Math.round((new Date(r+'T00:00:00')-new Date(td+'T00:00:00'))/86400000);if(n<0)add('warn',`${formatDate(d)}: просрочено напоминание ${formatDate(r)}.`,d,'rem');else if(n<=7)add('warn',`${formatDate(d)}: напоминание через ${n} дн. (${formatDate(r)}).`,d,'rem')}return{issues:z,flags:f,approved}}
 function ruleClass(date,v){let z=v?.flags?.[date];return z==='bad'?'rule-bad':z==='warn'?'rule-warn':''}
 function assistantPanel(e,v,norm,plan,bal){let p=assistantProposal&&assistantProposal.tab===e.tab_no&&assistantProposal.year===agYear?assistantProposal:null,s=learnStats(e),fs=assistantScheduleSuggestion&&assistantScheduleSuggestion.tab===e.tab_no?assistantScheduleSuggestion:null;return `<div class="panel assistant-box"><h2>Помощник АвтоГрафа</h2><div class="info-note">Только предлагает. Учитывает действующую редакцию, ДП и согласованные полёты того же пункта сбора; при расчёте может предложить другую сменность. История по дням: принято ${s.A}, отклонено ${s.R}, изменено вручную ${s.M}.</div>${graphLegendHtml()}<div>Баланс ${bal>0?'+':''}${fmt(bal)} ч${bal?' — требуется 0.':' — норма соблюдена.'}</div>${bal?'<div class="actions"><button class="primary" onclick="makeAssistantProposal()">Рассчитать варианты до 0</button></div>':''}${fs?assistantScheduleHtml(fs):''}${p?assistantProposalHtml(p):''}</div>`}
 function displayPlan(date,day){let p=eventsOnDate(date).some(x=>x.event_type==='VACATION')?'ОТ':day?.plan||'';return p+(day&&(lcNote(day.comment)||lcRem(day.comment))?' 📝':'')}
@@ -1218,8 +1307,8 @@ async function saveManualColor(color){let e=agEmployee(),[a,b]=selectedRange();a
 async function deleteManualColor(){let e=agEmployee(),[a,b]=selectedRange();if(confirm(`Убрать ручной цвет для ${cDays(a,b)} дней: ${formatDate(a)}—${formatDate(b)}?`))await post('/api/color/delete',{tab_no:e.tab_no,date_from:a,date_to:b},`Цвет убран: ${cDays(a,b)} дн.`)}
 const _validateGraph095=validateGraph;
 validateGraph=function(e,y){let z=_validateGraph095(e,y),td=todayISO();for(let n of notesForEmployee(e)){if(!n.reminder||!n.date_from?.startsWith(String(y)))continue;let dd=Math.round((new Date(n.reminder+'T00:00:00')-new Date(td+'T00:00:00'))/86400000);if(dd<0)z.issues.push({sev:'warn',msg:`${noteRangeLabel(n)}: просрочено напоминание ${formatDate(n.reminder)}.`,date:n.date_from,rule:'note-rem',note_id:n.id});else if(dd<=7)z.issues.push({sev:'warn',msg:`${noteRangeLabel(n)}: напоминание через ${dd} дн. (${formatDate(n.reminder)}).`,date:n.date_from,rule:'note-rem',note_id:n.id})}return z};
-function showRuleHelp(rule){let map={balance:'Баланс: для квартального учёта нужен 0 на конец каждого квартала; для годового — на конец расчётного периода.',daynight:'Дневная 1/N и ночная 2/N не должны идти подряд без В между ними.',quarter6:'Для квартальщика контролируется более 6 рабочих дней подряд.',rest4:'Внутренний контроль: ориентир не менее 4 В/ДП в месяце.',6090:'Фаза 60/90 — контроль длительных непрерывных рабочих периодов.',dpwork:'После ДП, открывающего рабочую фазу, В допустим только как объяснённое исключение.','note-rem':'Напоминание относится к одной логической заметке или диапазону и выводится также на Главную.',rem:'Старое напоминание из v0.9.5; новые создаются через единый блок примечаний.',hours:'Разрешены только 1–11, В, ДП, 1/N, 2/N при N=1–11.',tail:'График не продолжается без следующего подтверждённого рейса.'};alert(map[rule]||'Подробность правила будет добавлена в Инструкцию.');}
-rulesPanel=function(e,v){let rows=v.issues.map(x=>`<div class="rule-row ${x.sev==='bad'?'bad':'warn'}">${esc(x.msg)} <button class="tiny" onclick="showRuleHelp('${esc(x.rule||'')}')">?</button></div>`).join('');return `<div class="panel"><h2>Проверка правил графика <span class="badge bad">Ошибок: ${v.issues.filter(x=>x.sev==='bad').length}</span> <span class="badge good">Предупреждений: ${v.issues.filter(x=>x.sev!=='bad').length}</span></h2><div class="rules-list">${rows||'<div class="badge good">Замечаний нет</div>'}</div></div>`};
+function showRuleHelp(rule){let map={balance:'Баланс: для квартального учёта нужен 0 на конец каждого квартала; для годового — на конец расчётного периода.',daynight:'Между дневной 1/N и ночной 2/N нужен выходной «В». ДП учитывается в месячном минимуме, но здесь не заменяет «В». Переход с ночной на дневную разрешён сразу.',quarter6:'Для квартальщика контролируется более 6 рабочих дней подряд.',rest4:'Внутренний контроль: ориентир не менее 4 В/ДП в месяце.',6090:'До 60 дней подтверждение не требуется. На 61–90 дней нужно подтверждение техника, свыше 90 дней требуется разрешение с указанием причины. Решение сохраняется в журнале.',dpwork:'После ДП, открывающего рабочую фазу, В допустим только как объяснённое исключение.','note-rem':'Напоминание относится к одной логической заметке или диапазону и выводится также на Главную.',rem:'Старое напоминание из v0.9.5; новые создаются через единый блок примечаний.',hours:'Разрешены только 1–11, В, ДП, 1/N, 2/N при N=1–11.',tail:'График не продолжается без следующего подтверждённого рейса.'};alert(map[rule]||'Подробность правила будет добавлена в Инструкцию.');}
+rulesPanel=function(e,v){let rows=v.issues.map((x,i)=>`<div class="rule-row ${x.sev==='bad'?'bad':'warn'}">${esc(x.msg)} ${x.phase?`<button type="button" class="${x.phase.count>90?'danger':'soft'}" onclick="agApprovePhase(${i})">${x.phase.count>90?'Разрешить с причиной':'Подтвердить вахту'}</button>`:''} <button class="tiny" onclick="showRuleHelp('${esc(x.rule||'')}')">?</button></div>`).join('');return `<div class="panel"><h2>Проверка правил графика <span class="badge bad">Ошибок: ${v.issues.filter(x=>x.sev==='bad').length}</span> <span class="badge good">Предупреждений: ${v.issues.filter(x=>x.sev!=='bad').length}</span></h2>${(v.approved||[]).map(t=>`<div class="info-note">${esc(t)}</div>`).join('')}<div class="rules-list">${rows||'<div class="badge good">Замечаний нет</div>'}</div></div>`};
 function revisionGrid(snapshot,compare){let days=Array.isArray(snapshot?.days_snapshot)?snapshot.days_snapshot:[],dm=new Map(days.map(x=>[x.date,x])),cm=compare?new Map((compare.days_snapshot||[]).map(x=>[x.date,x])):null,y=Number((days[0]?.date||`${agYear}-01-01`).slice(0,4)),h='<table class="year-grid"><thead><tr><th class="month-head">Месяц</th>';for(let d=1;d<=31;d++)h+=`<th>${d}</th>`;h+='</tr></thead><tbody>';for(let m=1;m<=12;m++){h+=`<tr><td class="month-name">${monthNames[m-1]}</td>`;let n=daysInMonth(y,m);for(let d=1;d<=31;d++){if(d>n){h+='<td></td>';continue}let date=iso(y,m,d),a=dm.get(date)||{},b=cm?.get(date)||{},diff=!!cm&&(String(a.plan||'')!==String(b.plan||'')||+(a.plan_hours||0)!==+(b.plan_hours||0)),title=diff?`Было: ${b.plan||'—'} / ${b.plan_hours||0} ч → Стало: ${a.plan||'—'} / ${a.plan_hours||0} ч`:'';h+=`<td><div class="day-mini ${diff?'revision-diff':''}" title="${esc(title)}"><span class="v">${esc(a.plan||'')}</span></div></td>`}h+='</tr>'}return h+'</tbody></table>'}
 function revisionDiffTable(a,b){let am=new Map((a?.days_snapshot||[]).map(x=>[x.date,x])),bm=new Map((b?.days_snapshot||[]).map(x=>[x.date,x])),ds=[...new Set([...am.keys(),...bm.keys()])].sort(),rows=[],dh=0;for(let d of ds){let x=bm.get(d)||{},y=am.get(d)||{};if(String(x.plan||'')!==String(y.plan||'')||+(x.plan_hours||0)!==+(y.plan_hours||0)){let z=+(y.plan_hours||0)-+(x.plan_hours||0);dh+=z;rows.push(`<tr><td>${formatDate(d)}</td><td>${esc(x.plan||'—')} / ${fmt(x.plan_hours||0)} ч</td><td>${esc(y.plan||'—')} / ${fmt(y.plan_hours||0)} ч</td><td>${z>0?'+':''}${fmt(z)}</td></tr>`)}}return{count:rows.length,dh,html:rows.join('')}}
 function closeRevisionView(){revisionView=null;revisionCompare=null;revisionViewData=null;revisionCompareData=null;render()}
@@ -1357,7 +1446,7 @@ function autografNav(){return `<div class="subnav"><button class="${agSection===
 autograf=function(){pageTitle('АвтоГраф','Редакции графика · план и факт раздельно');if(!state.data.employees.length)return `<div class="panel"><h2>Нет сотрудников</h2><button class="primary" onclick="demo()">Добавить ДЕМО 311267</button></div>`;ensureAgDefaults();return autografNav()+(agSection==='graph'?agDrawEmployee(autografGraph):agSection==='vacations'?vhub():agSection==='constructor'?agDrawEmployee(autografConstructor):agSection==='summary'?autografSummary():agSection==='calendar'?productionCalendar():agSection==='types'?autografScheduleTypes():agSection==='flights'?autografFlights():autografVersions())}
 const _help095=help;
 help=function(){let h=_help095();return h.replace('Версии и сравнение','Редакции и технические версии').replace('Просмотреть открывает сохранённую версию только для чтения. Сравнить показывает отличающиеся даты, было → сейчас, количество различий и изменение часов. Восстановление выполняется только после подтверждения и создаёт резервную копию.','Редакции — официальные варианты графика: их может быть сколько угодно, одна действующая. Технические версии — снимки для отката перед Помощником и массовыми правками.').replace('У выбранной даты можно сохранить служебную заметку и дату напоминания. Диапазон дат можно выделить мышью и добавить общую заметку. При приближении напоминания сотрудник появляется в контроле графика.','Одна заметка может относиться к одному дню или диапазону. Одно напоминание создаёт одно предупреждение и показывается на Главной. Ручной цвет — отдельная пометка техника и не меняет расчёты.')}
-async function load(beforeRender){state=await api('/api/state',{headers:{'X-R11-View':'autograf'}});agDayIndex=null;agSummaryResults.clear();agResetPreviews();versionViewId=0;normalize();state.version='v0.9.11';document.getElementById('version').textContent=state.version;ensureAgDefaults();if(typeof beforeRender==='function')beforeRender();renderNav();render()}
+async function load(beforeRender){state=await api('/api/state',{headers:{'X-R11-View':'autograf'}});agDayIndex=null;agSummaryResults.clear();agResetPreviews();versionViewId=0;normalize();state.version='v0.9.11';document.getElementById('version').textContent=state.version+' · АГ-24.1';ensureAgDefaults();if(typeof beforeRender==='function')beforeRender();renderNav();render()}
 dayEditor=function(){let e=agEmployee(),day=dayByDate(selectedDate)||{},ev=eventsOnDate(selectedDate),allowed=graphDateAllowed(e,selectedDate);return `<div class="panel editor"><h2>${selectedDate?`День ${formatDate(selectedDate)}`:'Выберите день'}</h2>${!allowed?`<div class="warning-note">Дата вне расчётного периода. Ручное изменение блокируется.</div>`:''}<div class="grid four"><div><label>Обозначение в графике</label><input id="dplan" value="${esc(day.plan||'')}" onchange="autoPlanHours()"></div><div><label>Часы по графику</label><input id="dph" type="text" inputmode="decimal" placeholder="7,3 или 9.2" value="${day.plan_hours??''}"></div><div><label>Факт</label><input id="dfact" value="${esc(day.fact||'')}"></div><div><label>Фактические часы</label><input id="dfh" type="number" step="0.01" value="${day.fact_hours??''}"></div><div><label>Смена</label><select id="dshift"><option value=""></option><option value="DAY" ${day.shift==='DAY'?'selected':''}>День</option><option value="NIGHT" ${day.shift==='NIGHT'?'selected':''}>Ночь</option></select></div><div><label>Состояние</label><select id="dstate"><option value=""></option><option value="WORK" ${day.state==='WORK'?'selected':''}>Рабочая вахта</option><option value="FREE" ${day.state==='FREE'?'selected':''}>Свободная вахта</option></select></div></div><div class="small muted" style="margin-top:8px">Примечание, напоминание и ручная цветовая пометка редактируются выше в едином блоке «Примечание».</div><div class="actions"><button class="primary" ${allowed?'':'disabled'} onclick="saveAgDay()">Сохранить день</button><button class="danger" ${allowed?'':'disabled'} onclick="deleteAgDay()">Удалить день</button></div><h3 style="margin-top:18px">Быстро отметить ПУ</h3><div class="grid four"><div><label>С</label><input id="pufrom" type="date" value="${selectedDate}"></div><div><label>По</label><input id="puto" type="date" value="${selectedDate}"></div><div style="grid-column:span 2"><label>Комментарий</label><input id="punote" placeholder="Полевые условия"></div></div><div class="actions"><button class="soft" ${allowed?'':'disabled'} onclick="markPU()">Отметить ПУ на диапазон</button></div><h3 style="margin-top:18px">События этого дня</h3>${ev.map(eventRow).join('')||'<div class="muted">Нет событий.</div>'}</div>`}
 saveAgDay=async function(){let e=agEmployee();if(!graphDateAllowed(e,selectedDate)){toast('Дата вне расчётного периода',true);return}let i=planInfo(val('dplan')),h=Number(val('dph').trim().replace(',','.')),o=dayByDate(selectedDate)||{};if(!i||i.hours!==h){toast('Проверьте обозначение и часы',true);return}let c=lcAskDp(o.comment||'',selectedDate,i.plan);if(c===null){toast('Для В после ДП рабочей фазы нужна причина',true);return}await post('/api/day/save',{TabNo:agTab,Date:selectedDate,Plan:i.plan,PlanHours:i.hours,Fact:val('dfact'),FactHours:num('dfh'),Shift:val('dshift'),State:i.state||val('dstate'),Comment:c},'День сохранён')}
 function closeVersionPreview(){versionViewId=0;versionViewMode='view';render()}
@@ -1508,13 +1597,13 @@ function revisionActiveYearViewBody(e,r,vr){let ms=revisionVisibleMonths(r,e,agY
 function revisionScopedValidation(e,y,r){
 if(!r)return _validateGraph0969base(e,y);let m=graphDayMap(e,y),b=revisionBoundsFor(r,e,y),z=[],f={},add=(s,t,d='',rule='')=>{z.push({sev:s,msg:t,date:d,rule});if(d)f[d]=s==='bad'?'bad':f[d]||'warn'};if(!b.valid)return{issues:z,flags:f};
 let ds=Object.keys(m).filter(d=>d>=b.start&&d<=b.end).sort();for(let d of ds){let x=m[d];if(x.state==='VACATION'&&x.plan==='ОТ')continue;let q=planInfo(x.plan);if(!q||q.hours!==+(x.plan_hours||0))add('bad',`${formatDate(d)}: недопустимое значение.`,d,'hours')}
-for(let d of ds){let n=cAdd(d,1);if(n>b.end)continue;if(/^1\/(?:\d+(?:\.\d{1,3})?)$/.test(m[d]?.plan||'')&&/^2\/(?:\d+(?:\.\d{1,3})?)$/.test(m[n]?.plan||''))add('bad',`${formatDate(d)} → ${formatDate(n)}: дневная → ночная смена без В.`,n,'daynight');if(m[d]?.plan==='ДП'&&m[d]?.state==='WORK'&&m[n]?.plan==='В'){let rr=lcDp(m[n]?.comment);add(rr?'warn':'bad',rr?`${formatDate(n)}: В после ДП — исключение: ${rr}`:`${formatDate(n)}: В после ДП рабочей фазы без причины.`,n,'dpwork')}}
+for(let d of ds){let n=cAdd(d,1);if(n>b.end)continue;if(m[d]?.plan==='ДП'&&m[d]?.state==='WORK'&&m[n]?.plan==='В'){let rr=lcDp(m[n]?.comment);add(rr?'warn':'bad',rr?`${formatDate(n)}: В после ДП — исключение: ${rr}`:`${formatDate(n)}: В после ДП рабочей фазы без причины.`,n,'dpwork')}}
 for(let mo of revisionVisibleMonths(r,e,y)){let a=iso(y,mo,1),zz=iso(y,mo,daysInMonth(y,mo));if(a<b.start||zz>b.end)continue;let c=0,k=0;cEach(a,zz,d=>{if(m[d])k++;if(m[d]?.plan==='В'||m[d]?.plan==='ДП')c++});if(k===daysInMonth(y,mo)&&c<4)add('warn',`${monthNames[mo-1]}: В/ДП ${c} дн., нужно минимум 4.`,a,'rest4')}
 if(e.is_quarter)quarterSeriesIssues(m,b.start,b.end,add,f);
-let c=0,max=0,md='';for(let d=b.start;d<=b.end;d=cAdd(d,1)){c=m[d]?.state==='WORK'?c+1:0;if(c>max){max=c;md=d}}if(max>=90)add('bad',`Рабочая фаза ${max} дней: предел 60/90.`,md,'6090');else if(max>=60)add('warn',`Рабочая фаза ${max} дней: контроль 60/90.`,md,'6090');
+const approved=agShiftChecks(e,y,r,m,b,add,z);
 let last=ds.at(-1);if(last&&last<b.end)add('warn',unfilledTailText(e,last,b.end,r),last,'tail');
 let oldMonth=agMonth;if(y!==agYear){let bm=Number(String(r.effective_date||`${y}-01-01`).slice(5,7))||1;agMonth=bm}let mm=revisionMetrics(e,r);agMonth=oldMonth;if(mm.bal)add('bad',`Баланс с учётом перенесённых часов ${mm.bal>0?'+':''}${fmt(mm.bal)} ч. На конец учётного периода нужен 0.`,mm.p.end,'balance');
-let td=todayISO();for(let d of ds){let rr=lcRem(m[d]?.comment);if(!rr)continue;let nn=Math.round((new Date(rr+'T00:00:00')-new Date(td+'T00:00:00'))/86400000);if(nn<0)add('warn',`${formatDate(d)}: просрочено напоминание ${formatDate(rr)}.`,d,'rem');else if(nn<=7)add('warn',`${formatDate(d)}: напоминание через ${nn} дн. (${formatDate(rr)}).`,d,'rem')}return{issues:z,flags:f}
+let td=todayISO();for(let d of ds){let rr=lcRem(m[d]?.comment);if(!rr)continue;let nn=Math.round((new Date(rr+'T00:00:00')-new Date(td+'T00:00:00'))/86400000);if(nn<0)add('warn',`${formatDate(d)}: просрочено напоминание ${formatDate(rr)}.`,d,'rem');else if(nn<=7)add('warn',`${formatDate(d)}: напоминание через ${nn} дн. (${formatDate(rr)}).`,d,'rem')}return{issues:z,flags:f,approved}
 }
 const _validateGraph0969base=validateGraph;
 validateGraph=function(e,y){let r=officialActiveRevision(e);return r?revisionScopedValidation(e,y,r):_validateGraph0969base(e,y)};
@@ -1687,7 +1776,7 @@ async function graphGridWrite(c,edits,reason,next,undo=false){
     let d=byDate.get(row.date);
     if(d)Object.assign(d,row);else{state.data.days.push(row);days.push(row)}
    }
-   byEmployee.set(c.e.id,days);agDayIndex.length=state.data.days.length;
+   byEmployee.set(c.e.id,days);agDayIndex.latestMode?.delete(Number(c.e.id));agDayIndex.length=state.data.days.length;
    state.data.next_id=patch.next_id;state.data.journal.push(patch.journal);state.ag_tag=patch.ag_tag;
    agSummaryResults.delete(c.e.id);agResetPreviews();focusAfter();render()
   }else await load(focusAfter);

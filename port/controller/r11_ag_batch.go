@@ -22,6 +22,7 @@ func (h *controller) r11AGCommit(w http.ResponseWriter, r *http.Request) {
 	if err != nil { r11WriteError(w,400,err); return }
 	kind := r11String(body,"Kind")
 	operations := map[string]string{
+        "phase_approval":"Подтверждение продолжительности вахты",
 		"vacations":"Отпуска записаны", "delete_vacation":"Отпуск удалён", "accept":"Предложение Помощника принято",
 		"reject":"Предложение Помощника отклонено", "rollover":"Продолжение графика записано",
 		"rvd":"Оформление РВД из графика", "cancel":"Отмена РВД из графика",
@@ -106,6 +107,7 @@ func r11AGBatch(root,body r11AGRow,kind string) (map[string]any,string,error) {
 	for _, d := range days { live[r11String(d,"date")] = d }
 	events,err := r11Array(root,"events")
 	if err!=nil { return nil,"",err }
+	if kind=="phase_approval" { return r11ApprovePhase(root,body,emp,days,events) }
 	var edits []r11GridEdit
 	if err:=json.Unmarshal(r11Raw(body,"GridEdits"),&edits);err!=nil || len(edits)>366 || (len(edits)==0 && kind!="cancel") {
 		return nil,"",fmt.Errorf("проверьте список дней")
