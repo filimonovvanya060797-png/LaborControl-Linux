@@ -39,6 +39,12 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: go test -count=1 ./...
+      - name: Tab2 synthetic scale microbenchmarks
+        working-directory: port/controller
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go test -run '^$' -bench '^BenchmarkTab2(MonthlyIndex|ActiveRVD)$' -benchtime=3x -benchmem
       - name: Static checks
         working-directory: port/controller
         env:

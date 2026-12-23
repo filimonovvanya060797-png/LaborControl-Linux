@@ -67,6 +67,7 @@ type controller struct {
 	logf     *os.File
 
 	opMu sync.Mutex
+	agIndex *r11AGIndex // protected by opMu, keyed by the exact database contents
 
 	coreMu   sync.Mutex
 	coreCmd  *exec.Cmd

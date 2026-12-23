@@ -192,6 +192,12 @@ func decodeR11Import(body []byte) ([]byte, r11ImportCounts, error) {
 }
 
 func (h *controller) readR11DataLocked() ([]byte, error) {
+	root, err := h.r11LoadRootLocked()
+	if err != nil { return nil, err }
+	return json.Marshal(root)
+}
+
+func (h *controller) r11SourceLocked() ([]byte, error) {
 	path := h.mainDBPath()
 	body, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -200,15 +206,21 @@ func (h *controller) readR11DataLocked() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return body, nil
+}
+
+func r11DecodeRoot(body []byte) (map[string]json.RawMessage, error) {
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(body, &root); err != nil {
 		return nil, fmt.Errorf("JSON базы повреждён: %w", err)
 	}
 	if wrapped, ok := root["data"]; ok {
+		root = nil
 		if err := json.Unmarshal(wrapped, &root); err != nil {
 			return nil, fmt.Errorf("поле data повреждено: %w", err)
 		}
 	}
+	if root == nil { return nil, fmt.Errorf("пустая структура базы") }
 	for _, key := range r11RequiredDataKeys {
 		if _, ok := root[key]; !ok {
 			switch key {
@@ -221,7 +233,7 @@ func (h *controller) readR11DataLocked() ([]byte, error) {
 			}
 		}
 	}
-	return json.Marshal(root)
+	return root, nil
 }
 
 func emptyR11DataJSON() []byte {
@@ -462,6 +474,10 @@ func (h *controller) backupR11StateLocked() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return h.r11BackupBytesLocked(body)
+}
+
+func (h *controller) r11BackupBytesLocked(body []byte) (string, error) {
 	dir := filepath.Join(h.baseDir, "backups")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err

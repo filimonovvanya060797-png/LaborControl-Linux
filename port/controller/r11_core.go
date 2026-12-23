@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +24,10 @@ func (h *controller) r11CoreAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/state":
 		h.r11CoreState(w, r)
+	case "/api/autograf/commit":
+		h.r11AGCommit(w, r)
+	case "/api/autograf/version/view":
+		h.r11AGVersion(w, r)
 	case "/api/employee/save":
 		h.r11EmployeeSave(w, r)
 	case "/api/employee/batch":
@@ -33,6 +38,12 @@ func (h *controller) r11CoreAPI(w http.ResponseWriter, r *http.Request) {
 		h.r11EmployeeDelete(w, r)
 	case "/api/day/save", "/api/day/quick-save":
 		h.r11DaySave(w, r)
+	case "/api/autograf/five-day/save":
+		h.r11FiveDaySave(w, r)
+	case "/api/autograf/shift/batch":
+		h.r11FlightMassSave(w, r)
+	case "/api/autograf/shift/save":
+		h.r11ShiftBuildSave(w, r)
 	case "/api/day/delete":
 		h.r11DayDelete(w, r)
 	case "/api/event/save":
@@ -91,6 +102,10 @@ func (h *controller) r11CoreAPI(w http.ResponseWriter, r *http.Request) {
 		h.r11ColorDelete(w, r)
 	case "/api/backup":
 		h.r11Backup(w, r)
+	case "/api/backup/portable":
+		h.portableBackupDownload(w, r)
+	case "/api/backup/inspect", "/api/backup/prepare-restore":
+		h.portableBackupInspect(w, r)
 	case "/api/import/fact":
 		h.r11ImportFact(w, r)
 	case "/api/import/events":
@@ -308,15 +323,9 @@ func r11AppendJournal(root map[string]json.RawMessage, operation, details string
 }
 
 func (h *controller) r11LoadRootLocked() (map[string]json.RawMessage, error) {
-	data, err := h.readR11DataLocked()
-	if err != nil {
-		return nil, err
-	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil {
-		return nil, err
-	}
-	return root, nil
+	body, err := h.r11SourceLocked()
+	if err != nil { return nil, err }
+	return r11DecodeRoot(body)
 }
 
 func (h *controller) r11SaveRootLocked(root map[string]json.RawMessage, operation, details string) (string, error) {
@@ -378,9 +387,15 @@ func (h *controller) r11CoreState(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET only", http.StatusMethodNotAllowed)
 		return
 	}
+	if r.Header.Get("X-R11-View") == "autograf" {
+		h.r11AGState(w)
+		return
+	}
 	h.opMu.Lock()
-	root, err := h.r11LoadRootLocked()
+	raw, err := h.r11SourceLocked()
 	h.opMu.Unlock()
+	if err != nil { r11WriteError(w, 500, err); return }
+	root, err := r11DecodeRoot(raw)
 	if err != nil {
 		r11WriteError(w, http.StatusInternalServerError, err)
 		return
@@ -393,6 +408,7 @@ func (h *controller) r11CoreState(w http.ResponseWriter, r *http.Request) {
 	discrepancies := r11ComputeDiscrepancies(root)
 	writeJSON(w, map[string]any{
 		"data": json.RawMessage(data),
+		"ag_tag": r11AGTag(raw),
 		"data_path": filepath.Base(h.mainDBPath()),
 		"discrepancies": discrepancies,
 		"version": r11CoreVersion,
@@ -464,8 +480,20 @@ func r11EmployeeUpsert(root map[string]json.RawMessage, rows []map[string]json.R
     if !created {
         for k,v:=range rows[pos] { item[k]=append(json.RawMessage(nil),v...) }
     }
-    for _,key:=range []string{"tab_no","full_name","position","unit","collection_point","schedule_type","hire_date","fire_date","probation_end","notes","is_quarter","probation","main_schedule_ready","gender","week_hours","shift_hours","norm_reason"} {
+    for _,key:=range []string{"tab_no","full_name","position","unit","collection_point","schedule_type","hire_date","fire_date","probation_end","notes","is_quarter","probation","main_schedule_ready","gender","week_hours","shift_hours","norm_reason","work_mode"} {
         if v:=r11Raw(body,key);len(v)>0 { item[key]=append(json.RawMessage(nil),v...) }
+    }
+    // Missing work_mode is the historical shift mode; do not reinterpret old plans.
+    if !created && r11EmployeeMode(rows[pos]) != r11EmployeeMode(item) {
+        for _, key := range []string{"days","graph_versions","graph_revisions","schedule_changes"} {
+            existing, err := r11Array(root,key)
+            if err != nil { return nil,0,false,err }
+            for _, row := range existing {
+                if r11Int(row,"employee_id")==r11Int(item,"id") {
+                    return nil,0,false,fmt.Errorf("у сотрудника уже есть график; смена режима требует отдельной редакции с даты")
+                }
+            }
+        }
     }
     // A new employee with a known gender gets the enterprise's default week.
     // No gender means no implicit 40-hour assignment. Existing custom weeks are kept.
@@ -523,6 +551,22 @@ func (h *controller) r11EmployeeBatch(w http.ResponseWriter,r *http.Request) {
             if id>0 { key=fmt.Sprintf("id:%d",id) }
             if touched[key] {return nil,"",fmt.Errorf("строка %d: повтор сотрудника в пакете",i+1)}
             touched[key]=true
+            if r11Bool(body,"unified"){
+                var old map[string]json.RawMessage
+                if id>0{old,_=r11FindEmployeeID(rows,id);if old==nil||!strings.EqualFold(r11String(old,"tab_no"),tab){return nil,"",fmt.Errorf("строка %d: карточка изменилась",i+1)}
+                    var expected map[string]string
+                    if json.Unmarshal(r11Raw(emp,"expected_fields"),&expected)!=nil||len(expected)==0{return nil,"",fmt.Errorf("строка %d: отсутствуют данные предварительной проверки",i+1)}
+                    for k,v:=range expected{if r11String(old,k)!=strings.TrimSpace(v){return nil,"",fmt.Errorf("строка %d: поле %s изменилось; проверьте файл заново",i+1,k)}}
+                }
+                point,typ:=r11String(old,"collection_point"),r11String(old,"schedule_type")
+                if v:=r11String(emp,"collection_point");v!=""{point=v}
+                if v:=r11String(emp,"schedule_type");v!=""{typ=v}
+                if typ!=""&&(point!=r11String(old,"collection_point")||typ!=r11String(old,"schedule_type")){
+                    types,e:=r11Array(root,"schedule_types");if e!=nil{return nil,"",e};matches:=0
+                    for _,t:=range types{if r11String(t,"name")==typ&&r11String(t,"collection_point")==point&&r11String(t,"active")!="false"{matches++}}
+                    if matches!=1{return nil,"",fmt.Errorf("строка %d: вид графика не подходит к пункту сбора",i+1)}
+                }
+            }
             var newID int64
             var created bool
             rows,newID,created,err=r11EmployeeUpsert(root,rows,emp)
@@ -574,29 +618,45 @@ func r11PlanDateAllowed(emp map[string]json.RawMessage, date string) error {
     return nil
 }
 
-// A restored version may contain obsolete plan entries past the end of employment.
-// Keep any existing post-termination rows unchanged; restoring cannot add, change,
-// or erase them. Other pre-termination days may be restored normally.
-func r11SafeRestoreDays(emp map[string]json.RawMessage, employeeID int64, current, snapshot []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
-    fire := r11String(emp,"fire_date")
-    if fire=="" { return snapshot,nil }
-    historical := map[string]map[string]json.RawMessage{}
-    for _,d := range current {
-        date:=r11String(d,"date")
-        if r11Int(d,"employee_id")==employeeID && date>fire { historical[date]=d }
-    }
-    safe:=make([]map[string]json.RawMessage,0,len(snapshot)+len(historical))
-    for _,d := range snapshot {
-        date:=r11String(d,"date")
-        if r11Int(d,"employee_id")!=employeeID || date<=fire { safe=append(safe,d);continue }
-        original,exists:=historical[date]
-        if !exists { return nil,fmt.Errorf("версия содержит план за %s после увольнения: восстановление запрещено",date) }
-        before,_:=json.Marshal(original)
-        after,_:=json.Marshal(d)
-        if !bytes.Equal(before,after) { return nil,fmt.Errorf("версия изменяет исторический день %s после увольнения: восстановление запрещено",date) }
-    }
-    for _,d:=range historical { safe=append(safe,d) }
-    return safe,nil
+// Restoring the plan must never roll back a later fact or revive a deleted one.
+// Keep post-termination history immutable and limit a technical restore to its year.
+func r11SafeRestoreDays(emp map[string]json.RawMessage, employeeID int64, current, snapshot []map[string]json.RawMessage, prefix string) ([]map[string]json.RawMessage, error) {
+	fire := r11String(emp, "fire_date")
+	live := make(map[string]map[string]json.RawMessage)
+	for _, d := range current {
+		date := r11String(d, "date")
+		if r11Int(d,"employee_id") != employeeID || !strings.HasPrefix(date, prefix) { continue }
+		if live[date] != nil { return nil, fmt.Errorf("повторная дата в базе: %s", date) }
+		live[date] = d
+	}
+	safe := make([]map[string]json.RawMessage, 0, len(snapshot))
+	for _, d := range snapshot {
+		date := r11String(d, "date")
+		original := live[date]
+		if fire != "" && date > fire {
+			before, _ := json.Marshal(original)
+			after, _ := json.Marshal(d)
+			if original == nil || !bytes.Equal(before, after) {
+				return nil, fmt.Errorf("версия изменяет исторический день %s после увольнения: восстановление запрещено", date)
+			}
+			continue
+		}
+		for _, k := range []string{"fact","fact_hours","shift"} {
+			if v, ok := original[k]; ok { d[k] = v } else { delete(d,k) }
+		}
+		delete(live, date)
+		safe = append(safe, d)
+	}
+	for _, d := range current {
+		date := r11String(d, "date")
+		if r11Int(d,"employee_id") != employeeID || live[date] == nil { continue }
+		if fire != "" && date > fire {
+			safe = append(safe, d)
+		} else if r11AGHasFact(d) {
+			return nil, fmt.Errorf("в снимке нет дня %s с учтённым фактом. Восстановление отменено", date)
+		}
+	}
+	return safe, nil
 }
 
 func (h *controller) r11DaySave(w http.ResponseWriter, r *http.Request) {
@@ -608,6 +668,7 @@ func (h *controller) r11DaySave(w http.ResponseWriter, r *http.Request) {
 	if err != nil { r11WriteError(w,400,err); return }
 	if err := r11StrictDayPayload(body); err != nil { r11WriteError(w,400,err); return }
 	quick := r.URL.Path == "/api/day/quick-save"
+	if quick && len(r11Raw(body,"GridEdits"))>0 { h.r11GridSave(w,r,body); return }
 	h.opMu.Lock()
 	defer h.opMu.Unlock()
 	root, err := h.r11LoadRootLocked()
@@ -629,6 +690,7 @@ func (h *controller) r11DaySave(w http.ResponseWriter, r *http.Request) {
 	if v:=r11Raw(body,"Plan"); len(v)>0 { day["plan"]=append(json.RawMessage(nil),v...) }
 	if v:=r11Raw(body,"PlanHours"); len(v)>0 { day["plan_hours"]=append(json.RawMessage(nil),v...) }
 	if v:=r11Raw(body,"State"); len(v)>0 { day["state"]=append(json.RawMessage(nil),v...) }
+	if r11String(body,"ConstructionMode")=="SHIFT" { r11Put(day,"construction_mode","SHIFT") }
 	if v:=r11Raw(body,"Comment"); len(v)>0 { day["comment"]=append(json.RawMessage(nil),v...) }
 	if !quick {
 		for _, pair := range [][2]string{{"Fact","fact"},{"FactHours","fact_hours"},{"Shift","shift"}} {
@@ -651,6 +713,82 @@ func (h *controller) r11DaySave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w,resp)
 }
 
+// Grid edits compare old plan fields and save the entire edit set in one transaction.
+// Facts, events, revision snapshots, and unrelated day fields are never replaced.
+type r11GridPlan struct {
+    Plan string `json:"plan"`
+    Hours float64 `json:"hours"`
+    State string `json:"state"`
+    Comment string `json:"comment"`
+}
+type r11GridEdit struct {
+    Date string `json:"date"`
+    Before *r11GridPlan `json:"before"`
+    After *r11GridPlan `json:"after"`
+}
+var r11GridHoursRE=regexp.MustCompile(`^([12]/)?[0-9]+(\.[0-9]{1,3})?$`)
+func r11GridPlanOf(d map[string]json.RawMessage) (p r11GridPlan) {
+    // Use exact strings, including existing comment whitespace.
+    _=json.Unmarshal(r11Raw(d,"plan"),&p.Plan)
+    _=json.Unmarshal(r11Raw(d,"state"),&p.State)
+    _=json.Unmarshal(r11Raw(d,"comment"),&p.Comment)
+    p.Hours=r11Float(d,"plan_hours")
+    return
+}
+func r11GridPlanValid(p r11GridPlan) bool {
+    switch p.Plan {
+    case "":return p.Hours==0&&p.State==""
+    case "В":return p.Hours==0&&(p.State=="FREE"||p.State=="")
+    case "ДП":return p.Hours==0&&(p.State==""||p.State=="WORK"||p.State=="FREE")
+    }
+    if !r11GridHoursRE.MatchString(p.Plan){return false}
+    n:=p.Plan
+    if strings.Contains(n,"/"){n=strings.SplitN(n,"/",2)[1]}
+    h,err:=strconv.ParseFloat(n,64)
+    return err==nil&&h>=1&&h<=11&&math.Abs(h-p.Hours)<1e-8&&(p.State=="WORK"||p.State=="")
+}
+func (h *controller) r11GridSave(w http.ResponseWriter,r *http.Request,body map[string]json.RawMessage){
+    if r11String(body,"AGTag")!="" { h.r11FastGrid(w,body);return }
+    h.r11Mutate(w,r,"Редактирование ячеек графика",func(root map[string]json.RawMessage)(map[string]any,string,error){
+        return r11ApplyGrid(root,body)
+    })
+}
+
+func r11ApplyGrid(root,body map[string]json.RawMessage)(map[string]any,string,error){
+        var edits []r11GridEdit
+        if err:=json.Unmarshal(r11Raw(body,"GridEdits"),&edits);err!=nil||len(edits)<1||len(edits)>366{return nil,"",fmt.Errorf("ожидалось от 1 до 366 ячеек")}
+        employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
+        e,_:=r11FindEmployee(employees,r11String(body,"TabNo"));if e==nil||r11Int(e,"id")!=r11Int(body,"EmployeeID"){return nil,"",fmt.Errorf("сотрудник изменился")}
+        id:=r11Int(e,"id")
+        days,err:=r11Array(root,"days");if err!=nil{return nil,"",err}
+        active,cut,err:=r11AGActiveBounds(root,body,id)
+        if err!=nil{return nil,"",err}
+        byDate:=map[string]int{}
+        for i,d:=range days{if r11Int(d,"employee_id")==id{date:=r11String(d,"date");if _,ok:=byDate[date];ok{return nil,"",fmt.Errorf("повторная дата в базе: %s",date)};byDate[date]=i}}
+        seen:=map[string]bool{}
+        year:=""
+        for _,x:=range edits{
+            if !r11DateOK(x.Date)||seen[x.Date]||x.Before==nil||x.After==nil||!r11GridPlanValid(*x.After){return nil,"",fmt.Errorf("недопустимая ячейка %s",x.Date)}
+            seen[x.Date]=true
+            if year==""{year=x.Date[:4]};if x.Date[:4]!=year{return nil,"",fmt.Errorf("изменения должны быть в одном году")}
+            if err:=r11PlanDateAllowed(e,x.Date);err!=nil{return nil,"",err}
+            if active!=nil&&(x.Date<r11String(active,"effective_date")||cut!=""&&x.Date>cut){return nil,"",fmt.Errorf("дата вне действующей редакции")}
+            if r11Bool(e,"probation")&&!r11Bool(e,"main_schedule_ready")&&r11String(e,"probation_end")!=""&&x.Date>r11String(e,"probation_end")&&(active==nil||r11String(active,"effective_date")<=r11String(e,"probation_end")){return nil,"",fmt.Errorf("дата вне испытательного периода")}
+            var d map[string]json.RawMessage
+            if pos,ok:=byDate[x.Date];ok{d=days[pos]}
+            if r11GridPlanOf(d)!=*x.Before{return nil,"",fmt.Errorf("ячейка %s изменилась; обновите график",x.Date)}
+        }
+        for _,x:=range edits{
+            pos,exists:=byDate[x.Date];var d map[string]json.RawMessage
+            if exists{d=days[pos]}else{d=map[string]json.RawMessage{};r11Put(d,"id",r11NextID(root));r11Put(d,"employee_id",id);r11Put(d,"date",x.Date)}
+            r11Put(d,"plan",x.After.Plan);r11Put(d,"plan_hours",x.After.Hours);r11Put(d,"state",x.After.State);r11Put(d,"comment",x.After.Comment)
+            r11Put(d,"updated_at",time.Now().Format(time.RFC3339))
+            if exists{days[pos]=d}else{days=append(days,d)}
+        }
+        r11SetArray(root,"days",days)
+        return map[string]any{"days":len(edits)},fmt.Sprintf("%s · %d ячеек · %s",r11String(e,"tab_no"),len(edits),r11String(body,"ChangeReason")),nil
+}
+
 func (h *controller) r11DayDelete(w http.ResponseWriter, r *http.Request) {
 	h.r11Mutate(w,r,"День графика удалён",func(root map[string]json.RawMessage)(map[string]any,string,error){
 		body,err:=r11BodyMap(w,r,1<<20);if err!=nil{return nil,"",err}
@@ -660,7 +798,7 @@ func (h *controller) r11DayDelete(w http.ResponseWriter, r *http.Request) {
         if err:=r11PlanDateAllowed(emp,date);err!=nil{return nil,"",err}
 		days,err:=r11Array(root,"days");if err!=nil{return nil,"",err}
 		kept:=days[:0];removed:=0
-		for _,d:=range days{if r11Int(d,"employee_id")==r11Int(emp,"id")&&r11String(d,"date")==date{removed++;continue};kept=append(kept,d)}
+		for _,d:=range days{if r11Int(d,"employee_id")==r11Int(emp,"id")&&r11String(d,"date")==date{if r11AGHasFact(d){return nil,"",fmt.Errorf("нельзя удалить день с учтённым фактом")};removed++;continue};kept=append(kept,d)}
 		if removed==0{return nil,"",fmt.Errorf("запись дня не найдена")}
 		r11SetArray(root,"days",kept)
 		return map[string]any{"deleted":removed},fmt.Sprintf("%s · %s",r11String(emp,"tab_no"),date),nil
@@ -961,9 +1099,13 @@ func (h *controller) r11CycleSave(w http.ResponseWriter, r *http.Request) {
 		wantTypes:=r11Bool(body,"create_types")
 		adoptOnly:=r11Bool(body,"adopt_only")
 		name,phase:=r11String(body,"name"),r11String(body,"phase")
-		if wantTypes && (name==""||len(name)>145||strings.HasSuffix(name,".")||(phase!="A"&&phase!="B")) {
-			return nil,"",fmt.Errorf("укажите название графика без точки и первую рабочую/свободную фазу")
+        // New cycle pairs use the fixed dotted convention. Legacy standalone
+        // pair API is unchanged; never silently reverse already stored pairs.
+        if phase=="" {phase="A"}
+		if wantTypes && (name==""||len(name)>145||strings.HasSuffix(name,".")) {
+			return nil,"",fmt.Errorf("укажите название графика без точки")
 		}
+        if wantTypes && phase!="A" {return nil,"",fmt.Errorf("у вида без точки первая вахта рабочая; у вида с точкой свободная")}
 		cycles,err:=r11Array(root,"flight_cycles");if err!=nil{return nil,"",err}
 		flights,err:=r11Array(root,"flight_dates");if err!=nil{return nil,"",err}
 		types,err:=r11Array(root,"schedule_types");if err!=nil{return nil,"",err}
@@ -1058,8 +1200,8 @@ func (h *controller) r11CycleSave(w http.ResponseWriter, r *http.Request) {
 			var one,two map[string]json.RawMessage
 			for _,x:=range types {
 				if r11String(x,"collection_point")!=point {continue}
-				if strings.EqualFold(r11String(x,"name"),name) {one=x}
-				if strings.EqualFold(r11String(x,"name"),partner) {two=x}
+				if strings.EqualFold(r11String(x,"name"),name) {if one!=nil{return nil,"",fmt.Errorf("найдены повторяющиеся виды %q",name)};one=x}
+				if strings.EqualFold(r11String(x,"name"),partner) {if two!=nil{return nil,"",fmt.Errorf("найдены повторяющиеся виды %q",partner)};two=x}
 			}
 			other:="A";if phase=="A" {other="B"}
 			for _,check:=range []struct{row map[string]json.RawMessage;title,pair,ph string}{
@@ -1192,6 +1334,11 @@ func (h *controller) r11FlightBatch(w http.ResponseWriter, r *http.Request) {
 func (h *controller) r11VersionCreate(w http.ResponseWriter, r *http.Request) {
 	h.r11Mutate(w,r,"Контрольная версия графика создана",func(root map[string]json.RawMessage)(map[string]any,string,error){
 		body,err:=r11BodyMap(w,r,2<<20);if err!=nil{return nil,"",err}
+		return r11SnapshotPlan(root,body)
+	})
+}
+
+func r11SnapshotPlan(root,body map[string]json.RawMessage)(map[string]any,string,error){
 		employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err};emp,_:=r11FindEmployee(employees,r11String(body,"tab_no"));if emp==nil{return nil,"",fmt.Errorf("сотрудник не найден")}
 		year:=int(r11Int(body,"year"));if year<2000||year>2100{return nil,"",fmt.Errorf("неверный год")}
 		days,err:=r11Array(root,"days");if err!=nil{return nil,"",err};snapshot:=[]map[string]json.RawMessage{}
@@ -1200,13 +1347,13 @@ func (h *controller) r11VersionCreate(w http.ResponseWriter, r *http.Request) {
 		item:=map[string]json.RawMessage{};r11Put(item,"id",r11NextID(root));r11Put(item,"employee_id",r11Int(emp,"id"));r11Put(item,"year",year);r11Put(item,"label",r11String(body,"label"));r11Put(item,"reason",r11String(body,"reason"));r11Put(item,"created_at",time.Now().Format(time.RFC3339));r11Put(item,"days",snapshot)
 		rows=append(rows,item);r11SetArray(root,"graph_versions",rows)
 		return map[string]any{"id":r11Int(item,"id"),"days":len(snapshot)},fmt.Sprintf("%s · %d · %s",r11String(emp,"tab_no"),year,r11String(body,"label")),nil
-	})
 }
 
 func (h *controller) r11VersionRestore(w http.ResponseWriter, r *http.Request) {
 	h.r11Mutate(w, r, "Контрольная версия графика восстановлена", func(root map[string]json.RawMessage) (map[string]any, string, error) {
 		body, err := r11BodyMap(w, r, 1<<20)
 		if err != nil { return nil, "", err }
+		if err:=h.r11AGRestoreTagLocked(body);err!=nil { return nil,"",err }
 		versions, err := r11Array(root, "graph_versions")
 		if err != nil { return nil, "", err }
 		v, _ := r11FindRecordID(versions, r11Int(body, "id"))
@@ -1214,6 +1361,13 @@ func (h *controller) r11VersionRestore(w http.ResponseWriter, r *http.Request) {
 		employeeID, year := r11Int(v, "employee_id"), int(r11Int(v, "year"))
 		if employeeID < 1 || year < 2000 || year > 2100 {
 			return nil, "", fmt.Errorf("у версии неверный сотрудник или год")
+		}
+		revisions, err := r11Array(root, "graph_revisions")
+		if err != nil { return nil,"",err }
+		for _, rev := range revisions {
+			if r11Int(rev,"employee_id")==employeeID && r11String(rev,"status")=="ACTIVE" && r11ProtectedGraphKind(rev) {
+				return nil,"",fmt.Errorf("полный снимок года нельзя восстановить поверх самостоятельного графика; архив и факт должны остаться неизменными")
+			}
 		}
 		raw, exists := v["days"]
 		if !exists || len(raw) == 0 || string(bytes.TrimSpace(raw)) == "null" {
@@ -1240,7 +1394,7 @@ func (h *controller) r11VersionRestore(w http.ResponseWriter, r *http.Request) {
 		if err != nil { return nil, "", err }
         employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
         emp,_:=r11FindEmployeeID(employees,employeeID);if emp==nil{return nil,"",fmt.Errorf("сотрудник восстановленной версии не найден")}
-        snapshot,err=r11SafeRestoreDays(emp,employeeID,days,snapshot)
+        snapshot,err=r11SafeRestoreDays(emp,employeeID,days,snapshot,prefix)
         if err!=nil{return nil,"",err}
 		kept := make([]map[string]json.RawMessage, 0, len(days)+len(snapshot))
 		keptIDs := map[int64]bool{}
@@ -1313,11 +1467,17 @@ func (h *controller) r11RevisionCreate(w http.ResponseWriter, r *http.Request) {
 			return out
 		}
 		maxNo, parent := int64(0), int64(0)
+		var previousGraph map[string]json.RawMessage
 		for _, old := range rows {
 			if r11Int(old, "employee_id") != employeeID { continue }
 			if n := r11Int(old, "number"); n > maxNo { maxNo = n }
 			if strings.EqualFold(r11String(old, "status"), "ACTIVE") {
 				parent = r11Int(old, "id")
+				previousGraph = old
+				if r11ProtectedGraphKind(old) {
+					if effective <= r11String(old,"effective_date") { return nil,"",fmt.Errorf("новая редакция должна начинаться позже действующего графика") }
+					if err:=r11EmployeeSnapshot(root,old,employeeID,true);err!=nil{return nil,"",err}
+				}
 				// The archived revision is a historical snapshot. Do not replace
 				// it with the currently edited days when a new revision is created.
 				r11Put(old, "status", "ARCHIVED")
@@ -1332,6 +1492,11 @@ func (h *controller) r11RevisionCreate(w http.ResponseWriter, r *http.Request) {
 		r11Put(item, "schedule_type", r11String(body, "schedule_type"))
 		r11Put(item, "reason", r11String(body, "reason")); r11Put(item, "label", r11String(body, "label"))
 		r11Put(item, "parent_id", parent); r11Put(item, "status", "ACTIVE")
+		if r11ProtectedGraphKind(previousGraph) {
+			r11Put(item,"graph_kind","PERIOD_REVISION")
+			r11Put(item,"accounting_start",r11String(previousGraph,"accounting_start"))
+			r11Put(item,"employee_snapshot",emp)
+		}
 		now := time.Now().Format(time.RFC3339)
 		r11Put(item, "activated_at", now); r11Put(item, "created_at", now); r11Put(item, "updated_at", now)
 		r11Put(item, "days_snapshot", filter(days)); r11Put(item, "events_snapshot", filter(events))
@@ -1356,6 +1521,7 @@ func (h *controller) r11RevisionActivate(w http.ResponseWriter, r *http.Request)
 	h.r11Mutate(w, r, "Восстановлена официальная редакция графика", func(root map[string]json.RawMessage) (map[string]any, string, error) {
 		body, err := r11BodyMap(w, r, 1<<20)
 		if err != nil { return nil, "", err }
+		if err:=h.r11AGRestoreTagLocked(body);err!=nil { return nil,"",err }
 		revisions, err := r11Array(root, "graph_revisions")
 		if err != nil { return nil, "", err }
 		id := r11Int(body, "id")
@@ -1363,6 +1529,11 @@ func (h *controller) r11RevisionActivate(w http.ResponseWriter, r *http.Request)
 		if target == nil { return nil, "", fmt.Errorf("редакция с id=%d не найдена", id) }
 		employeeID := r11Int(target, "employee_id")
 		if employeeID < 1 { return nil, "", fmt.Errorf("у редакции нет сотрудника") }
+		for _, rev := range revisions {
+			if r11Int(rev,"employee_id")==employeeID && (r11Int(rev,"id")==id || r11String(rev,"status")=="ACTIVE") && r11ProtectedGraphKind(rev) {
+				return nil,"",fmt.Errorf("самостоятельный график хранится в истории; восстановление полного снимка запрещено")
+			}
+		}
 		if strings.EqualFold(r11String(target, "status"), "ACTIVE") {
 			return map[string]any{"id":id,"already_active":true},fmt.Sprintf("Редакция ID %d уже действующая",id),nil
 		}
@@ -1394,7 +1565,8 @@ func (h *controller) r11RevisionActivate(w http.ResponseWriter, r *http.Request)
         employeesForCutoff,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
         empForCutoff,_:=r11FindEmployeeID(employeesForCutoff,employeeID)
         if empForCutoff==nil{return nil,"",fmt.Errorf("сотрудник восстановленной редакции не найден")}
-        snapshot["days"],err=r11SafeRestoreDays(empForCutoff,employeeID,current["days"],snapshot["days"])
+        if err:=r11AGRevisionMarkers(root,body,snapshot,current,revisions,target);err!=nil { return nil,"",err }
+        snapshot["days"],err=r11SafeRestoreDays(empForCutoff,employeeID,current["days"],snapshot["days"],"")
         if err!=nil{return nil,"",err}
 		now:=time.Now().Format(time.RFC3339)
 		for _, rev := range revisions {
@@ -1727,4 +1899,262 @@ func (h *controller) r11DemoAutograf(w http.ResponseWriter, r *http.Request) {
 			cursor=next;seq=3-seq}
 		r11SetArray(root,"days",days);return map[string]any{"employee_id":id,"year":year},fmt.Sprintf("Демо АвтоГраф · 311267 · %d",year),nil
 	})
+}
+
+
+// r11EmployeeMode deliberately preserves the legacy vachta behaviour.
+func r11EmployeeMode(e map[string]json.RawMessage) string {
+    if r11String(e,"work_mode")=="FIVE_DAY" { return "FIVE_DAY" }
+    return "SHIFT"
+}
+
+// Source belongs to the constructed dates, not the employee record.
+func r11LatestConstructionMode(e map[string]json.RawMessage, days []map[string]json.RawMessage) string {
+    latest, mode := "", "SHIFT"
+    for _, d := range days {
+        if r11Int(d,"employee_id")!=r11Int(e,"id"){continue}
+        m,date:=r11String(d,"construction_mode"),r11String(d,"date")
+        if (m=="SHIFT"||m=="FIVE_DAY")&&date>latest{latest,mode=date,m}
+    }
+    return mode
+}
+func r11FiveDayBaseHours(date time.Time, calendar map[string]map[string]json.RawMessage) (float64,error) {
+    key:=date.Format("2006-01-02")
+    // A saved override, including zero, takes precedence over the built-in day.
+    // The automatic Mon-Fri draft has no holidays and cannot override 2026.
+    if row:=calendar[key];date.Year()==2026 && row!=nil && r11String(row,"source")!="Черновик" && len(r11Raw(row,"norm_hours"))>0 {
+        return r11Float(row,"norm_hours"),nil
+    }
+    if date.Year()==2026 {
+        md:=date.Format("01-02")
+        for _,x:=range []string{"01-01","01-02","01-03","01-04","01-05","01-06","01-07","01-08","02-23","03-08","05-01","05-09","06-12","11-04","01-09","03-09","05-11","12-31"} {
+            if md==x {return 0,nil}
+        }
+        if date.Weekday()==time.Saturday||date.Weekday()==time.Sunday{return 0,nil}
+        for _,x:=range []string{"04-30","05-08","06-11","11-03"} {if md==x{return 7,nil}}
+        return 8,nil
+    }
+    row:=calendar[key]
+    if row==nil{return 0,fmt.Errorf("нет производственного календаря на %s",key)}
+    return r11Float(row,"norm_hours"),nil
+}
+
+func r11FiveDayNorm(base,week float64) float64 {
+    if base<=0{return 0}
+    if week==40{return base}
+    if base==8||base==7{return math.Round((week/5-(8-base))*10)/10}
+    return math.Round(base*week/40*10)/10
+}
+
+// Save the whole five-day preview, including its pre-change control version,
+// under a single transaction. Recompute the calendar hours server-side;
+// reject stale/invalid previews and keep facts, comments and other employees.
+func (h *controller) r11FiveDaySave(w http.ResponseWriter,r *http.Request) {
+    h.r11Mutate(w,r,"График пятидневки записан",func(root map[string]json.RawMessage)(map[string]any,string,error){
+        body,err:=r11BodyMap(w,r,2<<20);if err!=nil{return nil,"",err}
+        transition,err:=r11PrepareGraphTransition(root,body,"FIVE_DAY");if err!=nil{return nil,"",err}
+        employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
+        e,_:=r11FindEmployeeID(employees,r11Int(body,"employee_id"))
+        if e==nil {return nil,"",fmt.Errorf("сотрудник не найден")}
+        if string(r11Raw(e,"norm_pending"))=="true" {return nil,"",fmt.Errorf("не назначена недельная норма")}
+        week:=r11Float(e,"week_hours")
+        if week<=0 {week=40;if r11String(e,"gender")=="F"{week=36}}
+        if week!=r11Float(body,"week_hours"){return nil,"",fmt.Errorf("недельная норма изменилась; пересчитайте график")}
+        var input []map[string]json.RawMessage
+        if err:=json.Unmarshal(r11Raw(body,"days"),&input);err!=nil||len(input)==0||len(input)>366{return nil,"",fmt.Errorf("ожидалось от 1 до 366 дней")}
+        if transition!=nil{
+            var edits []r11GridEdit
+            if err:=json.Unmarshal(r11Raw(body,"edits"),&edits);err!=nil||len(edits)!=len(input){return nil,"",fmt.Errorf("расчёт изменился")}
+            for i,row:=range input{if edits[i].Date!=r11String(row,"date")||edits[i].After.Plan!=r11String(row,"plan")||edits[i].After.Hours!=r11Float(row,"hours")||edits[i].After.State!=r11String(row,"state"){return nil,"",fmt.Errorf("расчёт изменился")}}
+        }
+        calendarRows,err:=r11Array(root,"calendar");if err!=nil{return nil,"",err}
+        calendar:=map[string]map[string]json.RawMessage{}
+        for _,row:=range calendarRows{calendar[r11String(row,"date")]=row}
+        events,err:=r11Array(root,"events");if err!=nil{return nil,"",err}
+        employeeID:=r11Int(e,"id")
+        days,err:=r11Array(root,"days");if err!=nil{return nil,"",err}
+        byDate:=map[string]int{}
+        for i,d:=range days{if r11Int(d,"employee_id")==employeeID{byDate[r11String(d,"date")]=i}}
+        // A vacation hides the calendar shift, but must never replace it with an off day.
+        // Only store a new base shift when no five-day plan exists or a new period starts.
+        maskedBase := make(map[string]float64)
+        var previous string
+        year:=0
+        if transition==nil {
+            revisions,err:=r11Array(root,"graph_revisions");if err!=nil{return nil,"",err}
+            for _, rev:=range revisions {
+                if r11Int(rev,"employee_id")!=employeeID||r11String(rev,"status")!="ACTIVE"||!r11ProtectedGraphKind(rev){continue}
+                for _,row:=range input {if r11String(row,"date")<r11String(rev,"effective_date"){return nil,"",fmt.Errorf("дата вне действующего графика")}}
+            }
+        }
+        for _,row:=range input{
+            date:=r11String(row,"date");if !r11DateOK(date){return nil,"",fmt.Errorf("неверная дата")}
+            dt,_:=time.Parse("2006-01-02",date)
+            if year==0{year=dt.Year()}
+            if year<2000||year>2100||dt.Year()!=year{return nil,"",fmt.Errorf("график должен быть в пределах одного года")}
+            if previous!=""&&date!=previous{return nil,"",fmt.Errorf("даты графика должны идти подряд без повторов")}
+            previous=dt.AddDate(0,0,1).Format("2006-01-02")
+            if err:=r11PlanDateAllowed(e,date);err!=nil{return nil,"",err}
+            if transition==nil&&string(r11Raw(e,"probation"))=="true"&&string(r11Raw(e,"main_schedule_ready"))!="true"&&r11String(e,"probation_end")!=""&&date>r11String(e,"probation_end"){return nil,"",fmt.Errorf("дата позже окончания испытательного срока")}
+            base,err:=r11FiveDayBaseHours(dt,calendar);if err!=nil{return nil,"",err}
+            expected:=r11FiveDayNorm(base,week)
+            for _,v:=range events{
+                if r11String(v,"event_type")=="VACATION" && r11AGOverlap(v,employeeID,date,date) {
+                    if expected<0 || expected>11 || (expected>0 && expected<1) {
+                        return nil,"",fmt.Errorf("проверьте часы календаря на %s",date)
+                    }
+                    if len(r11Raw(row,"calendar_hours"))>0 && math.Abs(r11Float(row,"calendar_hours")-expected)>0.0000001 {
+                        return nil,"",fmt.Errorf("календарь изменился на %s, пересчитайте график",date)
+                    }
+                    maskedBase[date]=expected
+                    expected=0
+                    break
+                }
+            }
+            var hours float64
+            if err:=json.Unmarshal(r11Raw(row,"hours"),&hours);err!=nil||math.Abs(hours-expected)>0.0000001{return nil,"",fmt.Errorf("норма календаря изменилась на %s; пересчитайте график",date)}
+            plan,state:=r11String(row,"plan"),r11String(row,"state")
+            if hours==0{if plan!="В"||state!="FREE"{return nil,"",fmt.Errorf("неверный выходной %s",date)}}else{
+                p,err:=strconv.ParseFloat(plan,64)
+                if err!=nil||hours<1||hours>11||math.Abs(p-hours)>0.0000001||state!="WORK"{return nil,"",fmt.Errorf("неверные часы плана %s",date)}
+            }
+        }
+        snapshot:=[]map[string]json.RawMessage{}
+        for _,d:=range days{if r11Int(d,"employee_id")==employeeID&&strings.HasPrefix(r11String(d,"date"),fmt.Sprintf("%04d-",year)){b,_:=json.Marshal(d);var cp map[string]json.RawMessage;_ = json.Unmarshal(b,&cp);snapshot=append(snapshot,cp)}}
+        versions,err:=r11Array(root,"graph_versions");if err!=nil{return nil,"",err}
+        version:=map[string]json.RawMessage{}
+        r11Put(version,"id",r11NextID(root));r11Put(version,"employee_id",employeeID);r11Put(version,"year",year)
+        r11Put(version,"label","Перед построением пятидневки "+r11String(input[0],"date"));r11Put(version,"reason","Построение по производственному календарю");r11Put(version,"created_at",time.Now().Format(time.RFC3339));r11Put(version,"days",snapshot)
+        versions=append(versions,version)
+        for _,row:=range input{
+            date:=r11String(row,"date")
+            pos,exists:=byDate[date]
+            var d map[string]json.RawMessage
+            if exists{d=days[pos]}else{d=map[string]json.RawMessage{};r11Put(d,"id",r11NextID(root));r11Put(d,"employee_id",employeeID);r11Put(d,"date",date)}
+            plan, hours, phase := r11String(row,"plan"), r11Float(row,"hours"), r11String(row,"state")
+            if base, masked := maskedBase[date]; masked {
+                // Keep manual edits (including a deliberate В) on a pre-existing five-day schedule.
+                if transition==nil && exists && r11String(d,"construction_mode")=="FIVE_DAY" && r11String(d,"plan")!="" {
+                    continue
+                }
+                if base>0 {
+                    plan, hours, phase = strconv.FormatFloat(base,'f',-1,64), base, "WORK"
+                }
+            }
+            r11Put(d,"plan",plan);r11Put(d,"plan_hours",hours);r11Put(d,"state",phase);r11Put(d,"construction_mode","FIVE_DAY");r11Put(d,"updated_at",time.Now().Format(time.RFC3339))
+            if exists{days[pos]=d}else{days=append(days,d)}
+        }
+        r11SetArray(root,"days",days);r11SetArray(root,"graph_versions",versions)
+        if err:=r11FinishProbationMain(root,transition);err!=nil{return nil,"",err}
+        response:=map[string]any{"days":len(input),"version_id":r11Int(version,"id")}
+        if transition!=nil{response["revision_id"]=transition.revisionID}
+        return response,fmt.Sprintf("%s · %d дней",r11String(e,"tab_no"),len(input)),nil
+    })
+}
+
+
+// A constructor save is a single protected logical operation. The pre-change
+// version, all plan cells, employee schedule and schedule-change record are
+// committed together. No fact or event data is rewritten.
+func (h *controller) r11ShiftBuildSave(w http.ResponseWriter, r *http.Request) {
+    h.r11Mutate(w,r,"График вахты записан",func(root map[string]json.RawMessage)(map[string]any,string,error){
+        body,err:=r11BodyMap(w,r,8<<20);if err!=nil{return nil,"",err}
+        return r11ApplyShiftPlan(root,body,false)
+    })
+}
+
+func r11ApplyShiftPlan(root,body r11AGRow,individual bool)(map[string]any,string,error){
+        transition,err:=r11PrepareGraphTransition(root,body,"SHIFT");if err!=nil{return nil,"",err}
+        employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
+        emp,_:=r11FindEmployeeID(employees,r11Int(body,"employee_id"))
+        if emp==nil||r11String(emp,"tab_no")!=r11String(body,"tab_no"){return nil,"",fmt.Errorf("сотрудник изменился")}
+        if r11Bool(emp,"norm_pending"){return nil,"",fmt.Errorf("не назначена недельная норма")}
+        // Reject a stale employee card rather than silently overwriting it.
+        if r11String(emp,"updated_at")!=r11String(body,"expected_updated_at"){return nil,"",fmt.Errorf("карточка сотрудника изменена; пересчитайте график")}
+        week:=r11Float(emp,"week_hours");if week<=0{week=40;if r11String(emp,"gender")=="F"{week=36}}
+        shift:=r11Float(body,"shift_hours")
+        if week!=r11Float(body,"week_hours")||(shift!=10&&shift!=11){return nil,"",fmt.Errorf("проверьте недельную норму и смену")}
+        if individual && r11Float(emp,"shift_hours")>0 && r11Float(emp,"shift_hours")!=shift{return nil,"",fmt.Errorf("смена отличается от карточки")}
+        target:=r11String(body,"schedule_type")
+        types,err:=r11Array(root,"schedule_types");if err!=nil{return nil,"",err}
+        matches:=0
+        for _,t:=range types{if r11String(t,"name")==target&&r11String(t,"collection_point")==r11String(emp,"collection_point")&&r11String(t,"active")!="false"{matches++}}
+        if target==""||matches!=1{return nil,"",fmt.Errorf("вид графика отсутствует или неоднозначен")}
+        if err:=r11CheckShiftSourceGuard(root,body,emp,transition!=nil);err!=nil{return nil,"",err}
+        id:=r11Int(emp,"id")
+        revs,err:=r11Array(root,"graph_revisions");if err!=nil{return nil,"",err}
+        notes,err:=r11Array(root,"notes");if err!=nil{return nil,"",err}
+        sort.SliceStable(notes,func(i,j int)bool{return r11Int(notes[i],"id")<r11Int(notes[j],"id")})
+        var active map[string]json.RawMessage
+        for _,v:=range revs{
+            if r11Int(v,"employee_id")!=id||r11String(v,"status")!="ACTIVE"{continue}
+            reason:=r11String(v,"reason");if reason==""{reason=r11String(v,"label")}
+            if r11Int(v,"number")==1&&reason=="Исходное состояние при переходе на редакции v0.9.6"{continue}
+            deleted:=false;for _,n:=range notes{if r11Int(n,"employee_id")==id&&strings.Contains(r11String(n,"text"),fmt.Sprintf("[LCREVDEL:%d]",r11Int(v,"id"))){deleted=true;break}}
+            if !deleted{if active!=nil{return nil,"",fmt.Errorf("несколько действующих редакций")};active=v}
+        }
+        if r11Int(active,"id")!=r11Int(body,"revision_id"){return nil,"",fmt.Errorf("редакция изменилась; пересчитайте график")}
+        cut:=""
+        if active!=nil{
+            aid:=r11Int(active,"id")
+            marker:=regexp.MustCompile(fmt.Sprintf("\\[LCREVCUT:%d:(\\d{4}-\\d{2}-\\d{2})\\]",aid))
+            for _,n:=range notes{if r11Int(n,"employee_id")!=id{continue};t:=r11String(n,"text");if m:=marker.FindStringSubmatch(t);m!=nil{cut=m[1]};if strings.Contains(t,fmt.Sprintf("[LCREVUNCUT:%d]",aid)){cut=""}}
+        }
+        var edits []r11GridEdit
+        if err:=json.Unmarshal(r11Raw(body,"edits"),&edits);err!=nil||len(edits)<1||len(edits)>366{return nil,"",fmt.Errorf("ожидалось от 1 до 366 дней")}
+        days,err:=r11Array(root,"days");if err!=nil{return nil,"",err}
+        byDate:=map[string]int{};for i,d:=range days{if r11Int(d,"employee_id")==id{date:=r11String(d,"date");if _,ok:=byDate[date];ok{return nil,"",fmt.Errorf("повторная дата %s",date)};byDate[date]=i}}
+        year,previous:="",""
+        for _,x:=range edits{
+            if !r11DateOK(x.Date)||x.Before==nil||x.After==nil||!r11GridPlanValid(*x.After)||x.After.Plan==""||x.After.Comment!=x.Before.Comment{return nil,"",fmt.Errorf("неверный день графика %s",x.Date)}
+            if x.After.Plan!="В"&&x.After.Plan!="ДП"&&(x.After.Hours!=shift||x.After.Plan!=strconv.FormatFloat(shift,'f',-1,64)||x.After.State!="WORK"){return nil,"",fmt.Errorf("смена не соответствует расчёту: %s",x.Date)}
+            if year==""{year=x.Date[:4]}
+            if x.Date[:4]!=year||x.Date<=previous{return nil,"",fmt.Errorf("даты должны быть уникальны и относиться к одному году")}
+            previous=x.Date
+            if err:=r11PlanDateAllowed(emp,x.Date);err!=nil{return nil,"",err}
+            if active!=nil&&(x.Date<r11String(active,"effective_date")||cut!=""&&x.Date>cut){return nil,"",fmt.Errorf("дата вне действующей редакции")}
+            if r11Bool(emp,"probation")&&!r11Bool(emp,"main_schedule_ready")&&r11String(emp,"probation_end")!=""&&x.Date>r11String(emp,"probation_end")&&(active==nil||r11String(active,"effective_date")<=r11String(emp,"probation_end")){return nil,"",fmt.Errorf("дата вне испытательного периода")}
+            var d map[string]json.RawMessage;if pos,ok:=byDate[x.Date];ok{d=days[pos]}
+            if individual && (r11AGHasFact(d)||r11Bool(d,"locked")||r11Bool(d,"closed")) {return nil,"",fmt.Errorf("за %s есть факт или день закрыт",x.Date)}
+            if r11GridPlanOf(d)!=*x.Before{return nil,"",fmt.Errorf("день %s изменился; пересчитайте график",x.Date)}
+        }
+        now:=time.Now().Format(time.RFC3339)
+        // Copy the previous year before mutating the live day maps.
+        snapshot:=[]map[string]json.RawMessage{}
+        for _,d:=range days{if r11Int(d,"employee_id")==id&&strings.HasPrefix(r11String(d,"date"),year+"-"){cp:=map[string]json.RawMessage{};for k,v:=range d{cp[k]=append(json.RawMessage(nil),v...)};snapshot=append(snapshot,cp)}}
+        versions,err:=r11Array(root,"graph_versions");if err!=nil{return nil,"",err}
+        reason:=r11String(body,"reason")
+        version:=map[string]json.RawMessage{}
+        y,_:=strconv.Atoi(year)
+        r11Put(version,"id",r11NextID(root));r11Put(version,"employee_id",id);r11Put(version,"year",y)
+        r11Put(version,"label","Перед построением "+edits[0].Date);r11Put(version,"reason",reason);r11Put(version,"created_at",now);r11Put(version,"days",snapshot)
+        versions=append(versions,version)
+        old:=r11String(emp,"schedule_type")
+        if old!=target||r11Bool(body,"record_schedule_change"){
+            changes,err:=r11Array(root,"schedule_changes");if err!=nil{return nil,"",err}
+            first:=edits[0].Date;hours:=0.0
+            events,err:=r11Array(root,"events");if err!=nil{return nil,"",err}
+            for _,d:=range days{
+                date:=r11String(d,"date")
+                if r11Int(d,"employee_id")!=id || date<first[:7]+"-01" || date>=first {continue}
+                onLeave:=false
+                for _,ev:=range events{if r11String(ev,"event_type")=="VACATION" && r11AGOverlap(ev,id,date,date){onLeave=true;break}}
+                if !onLeave {hours+=r11Float(d,"plan_hours")}
+            }
+            previousType:=old;if old==target&&active!=nil&&r11String(active,"schedule_type")!=""{previousType=r11String(active,"schedule_type")}
+            item:=map[string]json.RawMessage{};r11Put(item,"id",r11NextID(root));r11Put(item,"employee_id",id);r11Put(item,"effective_date",first);r11Put(item,"old_schedule",previousType);r11Put(item,"new_schedule",target);r11Put(item,"hours_before",hours);r11Put(item,"reason",reason);r11Put(item,"created_at",now)
+            r11SetArray(root,"schedule_changes",append(changes,item))
+        }
+        for _,x:=range edits{
+            pos,exists:=byDate[x.Date];var d map[string]json.RawMessage
+            if exists{d=days[pos]}else{d=map[string]json.RawMessage{};r11Put(d,"id",r11NextID(root));r11Put(d,"employee_id",id);r11Put(d,"date",x.Date)}
+            r11Put(d,"plan",x.After.Plan);r11Put(d,"plan_hours",x.After.Hours);r11Put(d,"state",x.After.State);r11Put(d,"comment",x.After.Comment);r11Put(d,"construction_mode","SHIFT");r11Put(d,"updated_at",now)
+            if exists{days[pos]=d}else{days=append(days,d)}
+        }
+        if old!=target||r11Float(emp,"shift_hours")!=shift{r11Put(emp,"schedule_type",target);r11Put(emp,"shift_hours",shift);r11Put(emp,"updated_at",now);r11SetArray(root,"employees",employees)}
+        r11SetArray(root,"days",days);r11SetArray(root,"graph_versions",versions)
+        if err:=r11FinishProbationMain(root,transition);err!=nil{return nil,"",err}
+        response:=map[string]any{"days":len(edits),"version_id":r11Int(version,"id")}
+        if transition!=nil{response["revision_id"]=transition.revisionID}
+        return response,fmt.Sprintf("%s · %d дней · %s",r11String(emp,"tab_no"),len(edits),reason),nil
 }

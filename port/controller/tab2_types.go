@@ -300,6 +300,18 @@ func dayMap(d *mainDB) map[string]map[string]any {
 	}
 	return m
 }
+// Only requested dates are indexed; duplicate keys retain dayMap's last-row semantics.
+func dayMapForPeriod(d *mainDB, start, end string) map[string]map[string]any {
+	m := map[string]map[string]any{}
+	for _, x := range d.Days {
+		date := toString(x["date"])
+		if dateInRange(date, start, end) {
+			m[dayKey(toInt(x["employee_id"]), date)] = x
+		}
+	}
+	return m
+}
+
 func rvdCancelledMain(d *mainDB, r map[string]any) bool {
 	key := "RVD_CANCEL:" + toString(r["id"])
 	for _, e := range d.Events {
@@ -310,9 +322,15 @@ func rvdCancelledMain(d *mainDB, r map[string]any) bool {
 	return false
 }
 func activeRVDMain(d *mainDB) []map[string]any {
+	cancelled := map[string]bool{}
+	for _, e := range d.Events {
+		if toString(e["event_type"]) == "RVD_CANCEL" {
+			cancelled[toString(e["source_code"])] = true
+		}
+	}
 	var out []map[string]any
 	for _, r := range d.RVD {
-		if !rvdCancelledMain(d, r) {
+		if !cancelled["RVD_CANCEL:"+toString(r["id"])] {
 			out = append(out, r)
 		}
 	}
