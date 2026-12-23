@@ -117,6 +117,7 @@ def main():
                 "document.getElementById('vacationPreviewBox')?.textContent"
                 ".includes('план 88 ч · норма 136 ч · баланс -48 ч')")
     screen.evaluate("document.getElementById('vacationPreviewBox').scrollIntoView({block:'center'}); true")
+    screen.pause(3500)
     screen.screenshot(out / "ot-preview.png")
     screen.evaluate("document.querySelector('#vacationPreviewBox .primary').click(); true")
     screen.wait("otTotal(88,136) && otCell().textContent==='ОТ' && "
@@ -124,6 +125,9 @@ def main():
     screen.evaluate("otCell().scrollIntoView({block:'center'}); true")
     screen.pause(3600)
     screen.screenshot(out / "ot-saved.png")
+    screen.evaluate("document.querySelector('.event-row .danger').scrollIntoView({block:'center'}); true")
+    screen.pause(1400)
+    screen.screenshot(out / "ot-delete.png")
     screen.evaluate("""document.querySelector('button[onclick^="deleteEvent("]').click(); true""")
     screen.wait("otTotal(143,176) && otCell().textContent==='11' && "
                 "document.querySelector('.range-stats')?.textContent.includes('Часы графика 44 ч')")

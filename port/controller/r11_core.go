@@ -40,6 +40,8 @@ func (h *controller) r11CoreAPI(w http.ResponseWriter, r *http.Request) {
 		h.r11DaySave(w, r)
 	case "/api/autograf/five-day/save":
 		h.r11FiveDaySave(w, r)
+	case "/api/autograf/shift/batch":
+		h.r11FlightMassSave(w, r)
 	case "/api/autograf/shift/save":
 		h.r11ShiftBuildSave(w, r)
 	case "/api/day/delete":
@@ -2074,6 +2076,11 @@ func (h *controller) r11FiveDaySave(w http.ResponseWriter,r *http.Request) {
 func (h *controller) r11ShiftBuildSave(w http.ResponseWriter, r *http.Request) {
     h.r11Mutate(w,r,"График вахты записан",func(root map[string]json.RawMessage)(map[string]any,string,error){
         body,err:=r11BodyMap(w,r,8<<20);if err!=nil{return nil,"",err}
+        return r11ApplyShiftPlan(root,body,false)
+    })
+}
+
+func r11ApplyShiftPlan(root,body r11AGRow,individual bool)(map[string]any,string,error){
         transition,err:=r11PrepareGraphTransition(root,body,"SHIFT");if err!=nil{return nil,"",err}
         employees,err:=r11Array(root,"employees");if err!=nil{return nil,"",err}
         emp,_:=r11FindEmployeeID(employees,r11Int(body,"employee_id"))
@@ -2084,6 +2091,7 @@ func (h *controller) r11ShiftBuildSave(w http.ResponseWriter, r *http.Request) {
         week:=r11Float(emp,"week_hours");if week<=0{week=40;if r11String(emp,"gender")=="F"{week=36}}
         shift:=r11Float(body,"shift_hours")
         if week!=r11Float(body,"week_hours")||(shift!=10&&shift!=11){return nil,"",fmt.Errorf("проверьте недельную норму и смену")}
+        if individual && r11Float(emp,"shift_hours")>0 && r11Float(emp,"shift_hours")!=shift{return nil,"",fmt.Errorf("смена отличается от карточки")}
         target:=r11String(body,"schedule_type")
         types,err:=r11Array(root,"schedule_types");if err!=nil{return nil,"",err}
         matches:=0
@@ -2124,6 +2132,7 @@ func (h *controller) r11ShiftBuildSave(w http.ResponseWriter, r *http.Request) {
             if active!=nil&&(x.Date<r11String(active,"effective_date")||cut!=""&&x.Date>cut){return nil,"",fmt.Errorf("дата вне действующей редакции")}
             if r11Bool(emp,"probation")&&!r11Bool(emp,"main_schedule_ready")&&r11String(emp,"probation_end")!=""&&x.Date>r11String(emp,"probation_end")&&(active==nil||r11String(active,"effective_date")<=r11String(emp,"probation_end")){return nil,"",fmt.Errorf("дата вне испытательного периода")}
             var d map[string]json.RawMessage;if pos,ok:=byDate[x.Date];ok{d=days[pos]}
+            if individual && (r11AGHasFact(d)||r11Bool(d,"locked")||r11Bool(d,"closed")) {return nil,"",fmt.Errorf("за %s есть факт или день закрыт",x.Date)}
             if r11GridPlanOf(d)!=*x.Before{return nil,"",fmt.Errorf("день %s изменился; пересчитайте график",x.Date)}
         }
         now:=time.Now().Format(time.RFC3339)
@@ -2141,7 +2150,14 @@ func (h *controller) r11ShiftBuildSave(w http.ResponseWriter, r *http.Request) {
         if old!=target||r11Bool(body,"record_schedule_change"){
             changes,err:=r11Array(root,"schedule_changes");if err!=nil{return nil,"",err}
             first:=edits[0].Date;hours:=0.0
-            for _,d:=range days{date:=r11String(d,"date");if r11Int(d,"employee_id")==id&&date>=first[:7]+"-01"&&date<first{hours+=r11Float(d,"plan_hours")}}
+            events,err:=r11Array(root,"events");if err!=nil{return nil,"",err}
+            for _,d:=range days{
+                date:=r11String(d,"date")
+                if r11Int(d,"employee_id")!=id || date<first[:7]+"-01" || date>=first {continue}
+                onLeave:=false
+                for _,ev:=range events{if r11String(ev,"event_type")=="VACATION" && r11AGOverlap(ev,id,date,date){onLeave=true;break}}
+                if !onLeave {hours+=r11Float(d,"plan_hours")}
+            }
             previousType:=old;if old==target&&active!=nil&&r11String(active,"schedule_type")!=""{previousType=r11String(active,"schedule_type")}
             item:=map[string]json.RawMessage{};r11Put(item,"id",r11NextID(root));r11Put(item,"employee_id",id);r11Put(item,"effective_date",first);r11Put(item,"old_schedule",previousType);r11Put(item,"new_schedule",target);r11Put(item,"hours_before",hours);r11Put(item,"reason",reason);r11Put(item,"created_at",now)
             r11SetArray(root,"schedule_changes",append(changes,item))
@@ -2158,5 +2174,4 @@ func (h *controller) r11ShiftBuildSave(w http.ResponseWriter, r *http.Request) {
         response:=map[string]any{"days":len(edits),"version_id":r11Int(version,"id")}
         if transition!=nil{response["revision_id"]=transition.revisionID}
         return response,fmt.Sprintf("%s · %d дней · %s",r11String(emp,"tab_no"),len(edits),reason),nil
-    })
 }
