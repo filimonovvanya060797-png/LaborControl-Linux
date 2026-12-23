@@ -479,4 +479,36 @@ execute([
   {module:'autograf',section:'graph',archived:true,label:'archived official revision / monthly snapshot'},
   {module:'autograf',section:'graph',archived:true,view:'year',label:'archived official revision / year snapshot'}
 ],archived);
+// The individual route can use approved dates from different cycles. The cabin
+// shift belongs to the employee. Leave masks the plan, not the underlying row.
+for (const shift of [10, 11]) {
+  const input = fixture(true);
+  const e = input.data.employees[0];
+  Object.assign(e, {week_hours:40, shift_hours:shift, schedule_type:'Тюмень 7'});
+  const point = e.collection_point;
+  input.data.schedule_types = [{name:e.schedule_type,collection_point:point,phase:'A',active:true,cycle_id:3}];
+  input.data.flight_cycles = [3,4].map(id=>({id,collection_point:point}));
+  input.data.flight_dates = ['2026-01-07','2026-01-29'].map((date,i)=>
+    ({date,cycle_id:3+i,collection_point:point,sequence:1+i}));
+  input.data.employee_flights = input.data.flight_dates.map((x,i)=>
+    ({employee_id:1,date:x.date,collection_point:point,kind:i?'Улёт':'Прилёт'}));
+  input.data.events = [{employee_id:1,event_type:'VACATION',date_from:'2026-01-12',date_to:'2026-01-16'}];
+  const ctx = vm.createContext({input,console,URL,Blob,TextDecoder,TextEncoder,window:{},document:{},localStorage:{},setTimeout(){},clearTimeout(){}});
+  vm.runInContext(bootless,ctx,{timeout:15000});
+  const run = code=>vm.runInContext(code,ctx,{timeout:15000});
+  run('state=input;normalize();agYear=2026;agMonth=1;agTab="990001"');
+  const batch = run('flightMassCalcRow(agEmployee(),2026)');
+  assert.ok(batch.best,batch.hard);
+  assert.equal(batch.best.plan,16*shift);
+  const plan = run("buildByFlights(agEmployee(),'2026-01-07','2026-02-25')");
+  assert.equal(plan.monthly[0].plan,batch.best.plan);
+  assert.equal(plan.days['2026-01-12'].hours,shift);
+  assert.equal(plan.days['2026-01-07'].plan,'ДП');
+  assert.equal(plan.days['2026-01-29'].plan,'ДП');
+  assert.equal(plan.days['2026-01-30'].plan,'В');
+  assert.equal(run('state.data.flight_dates.length'),2);
+  run("state.data.employee_flights[1].kind='Прилёт'");
+  assert.match(run('flightMassCalcRow(agEmployee(),2026).hard'),/порядок/);
+  assert.throws(()=>run("buildByFlights(agEmployee(),'2026-01-07','2026-02-25')"),/порядок/);
+}
 console.log('R11 UI render smoke: PASS');
