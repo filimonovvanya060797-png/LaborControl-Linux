@@ -1,0 +1,65 @@
+'use strict';
+const {simulate}=require('./engine.cjs');
+const {numeric}=require('./fixtures.cjs');
+
+const reasons={
+  SCOPE:'Проверьте табельный номер, редакцию и версию',
+  PERIOD:'Проверьте границы периода, пропуски и повторы дат',
+  PLAN:'Нет исходной смены или не распознан код',
+  CARRY:'Проверьте основание переноса и контрольную дату',
+  STALE:'График изменился. Повторите расчёт',
+  CALENDAR:'Нет производственного календаря',
+  OVERLAP:'Отсутствия пересекаются',
+  BASIS:'Не указано основание отсутствия',
+  FORMULA:'Правило перерасчёта для этого отсутствия требует проверки',
+  CYCLE:'Нет привязки к пункту сбора и циклу',
+  FLIGHTS:'Нет согласованных рейсов этого цикла',
+  FLIGHT_DATA:'Проверьте фазы и даты рейсов',
+  COVERAGE:'Даты вне подтверждённого периода рейсов',
+  UNVERIFIED_DP:'Для ДП не найден согласованный рейс',
+  FLIGHT_PLAN:'Дата рейса расходится с графиком',
+  FREE_WORK:'Рабочая смена в свободной фазе',
+  ACTUAL_REVIEW:'На В или ДП есть работа по факту или РВД. Технику нужно проверить перерыв',
+  DAY_NIGHT:'Перед переходом в ночь нужен В. ДП не подходит',
+  REST4:'В полном месяце меньше четырёх В и ДП',
+  REST_UNKNOWN:'Под ОТ не виден исходный график. Число выходных требует проверки',
+  QUARTER:'Проверьте часы смены и дни работы подряд в квартальном режиме',
+  PHASE_DATES:'Проверьте границы вахты',
+  SHORT_PHASE:'Вахта короче четырёх дней',
+  TECHNICIAN:'Требуется подтверждение техника',
+  TECHNICIAN_REASON:'Для вахты свыше 90 дней нужно разрешение техника с причиной',
+  LIMITS:'Диапазон часов противоречит исходной смене',
+  NO_CAPACITY:'Нет доступных смен с разрешённым запасом часов',
+  CAPACITY:'Доступного изменения часов недостаточно',
+  STEP:'Остаток меньше разрешённого шага',
+  PAST:'Прошедшие или архивные дни',FACT:'Дни с фактом',CLOSED:'Закрытые дни',
+  ABSENCE:'Отсутствия',PROTECTED:'Защищённые даты',REST:'Выходные и ДП',
+  NO_LIMITS:'Нет разрешённого диапазона',AT_LIMIT:'Смена уже на пределе'
+};
+const date=d=>d.split('-').reverse().join('.');
+const hours=n=>String(n).replace('.',',')+' ч';
+function explain(r) {
+  const lines=['Предпросмотр. График не изменён.'];
+  if (r.initial!=null) lines.push('Исходный баланс '+hours(r.initial));
+  for (const key of r.issues) {
+    const dates=r.details.filter(d=>d.code===key)
+      .map(d=>date(d.first)+(d.first===d.last?'':' – '+date(d.last)));
+    lines.push([reasons[key]||key,...dates].join(' · '));
+  }
+  if (r.reason) lines.push(reasons[r.reason]);
+  if (r.residual!=null) lines.push('Остаток '+hours(r.residual));
+  for (const p of r.options) {
+    const title=p.method==='DISTRIBUTE'?'Распределить часы':'Минимум правок';
+    lines.push('',title+' · изменённых дней '+p.changes.length);
+    for(const c of p.changes) lines.push(date(c.date)+'  '+c.before+' → '+c.after);
+  }
+  for(const [key,n] of Object.entries(r.excluded)) lines.push(reasons[key]+' · '+n);
+  return lines.join('\n');
+}
+module.exports={explain};
+if(require.main===module) {
+  const balance=Number((process.argv[2]||'-33').replace(',','.'));
+  if (!Number.isFinite(balance) || balance>330 || balance< -1000) throw Error('Проверьте баланс');
+  console.log('Учебная модель. Шаг 0,1 ч. '+(balance>0?'30 смен по 11 ч. Минимум 1 ч.':'10 смен по 8 ч. Максимум 11 ч.'));
+  console.log(explain(simulate(numeric(balance))));
+}
