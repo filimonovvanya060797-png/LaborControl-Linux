@@ -17,11 +17,13 @@ test('ДП входит в четыре выходных, но не открыв
   s.days[5].plan='1/11';
   s.days[20].plan='ДП';
   s.days[21].plan='2/11';
-  assert.deepEqual(diagnose(s),['DAY_NIGHT']);
+  assert.deepEqual(diagnose(s),['SHIFT_FLIGHT']);
   s.days[20].plan='В';
   assert.deepEqual(diagnose(s),['FLIGHT_PLAN']);
   s.days[20].plan='ДП';
   s.days[19].plan='В';
+  assert.deepEqual(diagnose(s),['SHIFT_FLIGHT']);
+  s.days[21].plan='1/11';
   assert.deepEqual(diagnose(s),[]);
   s.days[20].factHours=11;
   assert.ok(diagnose(s).includes('ACTUAL_REVIEW'));
@@ -40,8 +42,10 @@ test('Разрыв ДП, десять В, ДП с РВД требует пров
 test('Через границу года ДП не заменяет В',()=>{
   const s=sample(3,'2027-01-01');
   s.previousShift='1'; s.previousPlan='ДП'; s.days[0].plan='2/11';
-  assert.deepEqual(diagnose(s),['DAY_NIGHT']);
+  assert.deepEqual(diagnose(s),['SHIFT_FLIGHT']);
   s.days[0].plan='В'; s.days[1].plan='2/11';
+  assert.deepEqual(diagnose(s),['SHIFT_FLIGHT']);
+  s.previousPlan='1/11';
   assert.deepEqual(diagnose(s),[]);
 });
 test('Вахта с разрешением, границы и редакция строго совпадают',()=>{

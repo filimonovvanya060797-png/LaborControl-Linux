@@ -49,6 +49,7 @@ function snapshot({employee:e, revision, version, currentVersion, metrics:m, cal
     start:m.p.start,end:m.p.end,from:m.from,to:m.to,editFrom,step,
     carry:m.carry,control:m.ci?.control,carryConfirmed:m.carryConfirmed,norm:m.norm,
     previousPlan:previous?.plan,previousShift:previous?.lastShift,previousWorkDays:previous?.streak,
+    previousShiftDate:previous?.lastShiftDate,previousFlightSinceShift:previous?.flightSinceShift,
     quarter:!!e.is_quarter,route,approvals,phases
   });
 }

@@ -52,6 +52,7 @@ function coverage(s) {
     }
     for (const [i,f] of fs.entries()) {
       const first = f.date, last = fs[i+1] ? add(fs[i+1].date,-1) : add(first,27);
+      if (first<s.from && last>=add(s.from,-1)) result.previousPhase=f.phase;
       if (first > s.to || last < s.from) continue;
       if (first >= s.from) result.flights.push(first);
       result.phases.push({first,last,phase:f.phase});
@@ -126,7 +127,16 @@ function diagnose(s,details=[]) {
     const error = phaseCheck(s,p.first,p.last);
     if (error) flag(error,p.first,p.last);
   }
-  let day = s.previousShift === '1' ? add(s.from,-1) : null, streak = s.previousWorkDays || 0;
+  // В supplies rest but does not erase the last shift or a flight in the gap.
+  // Only an outbound FREE and a return WORK in the bound flight cycle
+  // separate rotations. A lone ДП cannot start a new shift pattern.
+  const phaseStart=new Map((flights?.phases || []).map(p=>[p.first,p.phase]));
+  let shift=/^([12])\//.exec(s.previousPlan)?.[1] || s.previousShift;
+  let shiftDate=s.previousShiftDate || add(s.from,-1);
+  let rest=s.previousPlan==='В';
+  let flight=s.previousPlan==='ДП' || !!s.previousFlightSinceShift;
+  let away=flight && flights?.previousPhase==='FREE';
+  let streak=s.previousWorkDays || 0;
   let month = '', rests = 0, count = 0, hidden = 0;
   for (const [i,d] of s.days.entries()) {
     if (d.date !== dates[i]) return ['PERIOD'];
@@ -151,11 +161,25 @@ function diagnose(s,details=[]) {
     // A recorded job during an apparent break needs a technician's review.
     if ((d.plan==='В' || d.plan==='ДП') && (d.rvdWork ||
         Number(d.factHours)>0 || /^(?:[12]\/)?[1-9]/.test(d.fact||''))) flag('ACTUAL_REVIEW',d.date);
-    if (d.plan==='В') day=null;
-    if (d.plan.startsWith('1/')) day=d.date;
-    if (d.plan.startsWith('2/') && day) {
-      flag('DAY_NIGHT',day,d.date);
-      day=null;
+    if (d.plan==='ДП') {
+      flight=true;
+      const phase=phaseStart.get(d.date);
+      if (phase==='FREE') away=true;
+      if (phase==='WORK' && away) {
+        shift=null;
+        rest=flight=away=false;
+      }
+    } else if (d.plan==='В') {
+      rest=true;
+    } else if (d.plan.startsWith('1/') || d.plan.startsWith('2/')) {
+      const next=d.plan[0];
+      if (shift && shift!==next) {
+        if (flight) flag('SHIFT_FLIGHT',shiftDate,d.date);
+        else if (shift==='1' && !rest) flag('DAY_NIGHT',shiftDate,d.date);
+      }
+      shift=next;
+      shiftDate=d.date;
+      rest=flight=away=false;
     }
     if (s.quarter) {
       streak = !vacation(d) && hours ? streak+1 : 0;
