@@ -12,6 +12,14 @@ const reasons={
   OVERLAP:'Отсутствия пересекаются',
   BASIS:'Не указано основание отсутствия',
   FORMULA:'Правило перерасчёта для этого отсутствия требует проверки',
+  HANDOVER:'Не удалось подтвердить переход между циклами',
+  PROTECTED_DATE:'На изменяемых датах есть защищённые записи',
+  NO_OTHER_TYPE:'Для этого пункта сбора нет другого привязанного вида графика',
+  QUARTER_ROUTES:'В квартальном режиме доступен только подбор часов',
+  LABELLED:'Нужен выбор дневных и ночных смен техником',
+  NO_GAIN:'Остаток не уменьшается',
+  SHORT_BREAK:'На отдых не остаётся ни одного дня между рейсами',
+  OTHER_POINT:'Другой пункт сбора',
   CYCLE:'Нет привязки к пункту сбора и циклу',
   FLIGHTS:'Нет согласованных рейсов этого цикла',
   FLIGHT_DATA:'Проверьте фазы и даты рейсов',
@@ -57,7 +65,7 @@ function explain(r) {
   for(const [key,n] of Object.entries(r.excluded)) lines.push(reasons[key]+' · '+n);
   return lines.join('\n');
 }
-module.exports={explain};
+module.exports={explain,reasons};
 if(require.main===module) {
   const balance=Number((process.argv[2]||'-33').replace(',','.'));
   if (!Number.isFinite(balance) || balance>330 || balance< -1000) throw Error('Проверьте баланс');

@@ -23,6 +23,8 @@ function decode(code) {
   return {prefix:match[1] || '', hours};
 }
 const hasFact = d => (d.fact != null && d.fact !== '') || (d.factHours != null && d.factHours !== '');
+const worked = (fact,hours) => Number(hours)>0 ||
+  /^(?:[12]\/)?(?:[1-9]\d*(?:[.,]\d+)?|0[.,]\d*[1-9]\d*)$/.test(String(fact??'').trim());
 const vacation = d => d.plan === 'ОТ' || d.absences?.some(a => a.type === 'VACATION');
 function phaseCheck(s, first, last) {
   if (!validDate(first) || !validDate(last)) return 'PHASE_DATES';
@@ -35,6 +37,11 @@ function phaseCheck(s, first, last) {
   return ok ? null : count <= 90 ? 'TECHNICIAN' : 'TECHNICIAN_REASON';
 }
 
+function boundFlights(route) {
+  return (route.flights || []).filter(f=>f.approved===true && f.point===route.point &&
+    f.cycle===route.cycle).sort((a,b)=>a.date.localeCompare(b.date));
+}
+
 // A clipped request does not shorten a whole phase. A final flight covers
 // at most 28 days. Days outside coverage stay explicitly unknown.
 function coverage(s) {
@@ -42,8 +49,29 @@ function coverage(s) {
   const r = s.route;
   if (!r?.point || !r?.cycle) result.errors.push('CYCLE');
   else {
-    const fs = (r.flights || []).filter(f => f.approved === true &&
-      f.point === r.point && f.cycle === r.cycle).sort((a,b)=>a.date.localeCompare(b.date));
+    let fs=boundFlights(r);
+    // One explicit handover, not the union of two cycles. Keep the provenance
+    // of every flight. The new date replaces the old trip in the same direction.
+    if (r.handover) {
+      const {old,leave,join}=r.handover;
+      const before=boundFlights(old);
+      const oldTrip=before.find(f=>f.date===leave), newTrip=fs.find(f=>f.date===join);
+      if (old.point!==r.point || !old.cycle || old.handover || !oldTrip || !newTrip ||
+          oldTrip.phase!==newTrip.phase || leave<s.editFrom || join<s.editFrom ||
+          leave>s.to || join>s.to) {
+        result.errors.push('HANDOVER');
+        return result;
+      }
+      const prefix=before.filter(f=>f.date<leave);
+      if (!prefix.length || prefix.at(-1).date>=join || prefix.at(-1).phase===newTrip.phase ||
+          (before[prefix.length+1] && join>before[prefix.length+1].date)) {
+        result.errors.push('HANDOVER');
+        return result;
+      }
+      fs=prefix.concat(fs.filter(f=>f.date>=join));
+    }
+    if (s.fixedBefore && !(s.fixedBefore<=s.editFrom && s.fixedBefore===fs[0]?.date &&
+        s.days.filter(d=>d.date<s.fixedBefore).every(d=>d.plan==='В'))) result.errors.push('COVERAGE');
     if (!fs.length) result.errors.push('FLIGHTS');
     if (fs.some((f,i)=>!validDate(f.date) || !['WORK','FREE'].includes(f.phase) ||
         (i && fs[i-1].date === f.date))) {
@@ -69,6 +97,10 @@ function coverage(s) {
     }
   }
   for (let d=s.from; d<=s.to; d=add(d,1)) {
+    // Earlier fixed days retain their original contribution to the totals.
+    // They never supply an invented flight or a departure date.
+    if (s.fixedBefore && d<s.fixedBefore && s.fixedBefore<=s.editFrom &&
+        result.phases[0]?.first===s.fixedBefore) continue;
     if (!result.phases.some(p=>p.first<=d && p.last>=d)) result.missing.push(d);
   }
   if (result.missing.length) result.errors.push('COVERAGE');
@@ -159,8 +191,7 @@ function diagnose(s,details=[]) {
       if (phase?.phase==='FREE' && hours>0) flag('FREE_WORK',d.date);
     }
     // A recorded job during an apparent break needs a technician's review.
-    if ((d.plan==='В' || d.plan==='ДП') && (d.rvdWork ||
-        Number(d.factHours)>0 || /^(?:[12]\/)?[1-9]/.test(d.fact||''))) flag('ACTUAL_REVIEW',d.date);
+    if ((d.plan==='В' || d.plan==='ДП') && (d.rvdWork || worked(d.fact,d.factHours))) flag('ACTUAL_REVIEW',d.date);
     if (d.plan==='ДП') {
       flight=true;
       const phase=phaseStart.get(d.date);
@@ -199,4 +230,4 @@ function diagnose(s,details=[]) {
   return [...issues];
 }
 
-module.exports={validDate,add,length,units,decode,hasFact,vacation,phaseCheck,coverage,overtime,diagnose};
+module.exports={validDate,add,length,units,decode,hasFact,worked,vacation,phaseCheck,boundFlights,coverage,overtime,diagnose};

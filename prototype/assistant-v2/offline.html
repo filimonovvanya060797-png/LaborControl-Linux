@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>АвтоГраф · Помощник 2.0</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#16233c;background:#f3f6fa;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#15233d;color:white}main,.bar{width:min(1190px,96%);margin:auto}.bar,.line,.actions,.bottom{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.bar{min-height:68px;justify-content:space-between;padding:12px 0}.brand{font-size:20px;letter-spacing:-.4px;font-weight:720;display:flex;align-items:center;gap:10px}
+.brand svg{height:30px;width:30px}.brand span{font-size:14px;color:#c6d7f0;font-weight:500;letter-spacing:0;border-left:1px solid #53627a;padding-left:13px;margin-left:4px}
+button,input,select{font:inherit;min-width:0}button,select{cursor:pointer}button{border:none;background:#2556cb;color:white;padding:10px 16px;font-weight:620;font-size:14px;border-radius:8px}button:hover{filter:brightness(.93)}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #75a4ff;outline-offset:2px}
+.bar button{background:#fff;color:#15233d}.bar #reset{color:#dfeafa;background:#2c4161}.bar #source{color:#c6dbfb;font-size:13px}h1,h2,h3,p{margin:0}h1{font-size:26px;letter-spacing:-.55px;line-height:1.2}h2{font-size:18px}h3{font-size:16px}
+.intro{margin:23px 0 16px}.intro p{margin-top:5px}.muted,.intro p,small{color:#56667e;font-size:13px}.card{background:white;border:1px solid #dfe5ef;border-radius:14px;padding:18px;min-width:0}
+form{display:grid;grid-template-columns: minmax(195px,2fr) minmax(98px,.65fr) minmax(150px,1fr) minmax(162px,1fr) auto;gap:12px;align-items:end}
+label{display:flex;flex-direction:column;gap:5px;font-weight:600;color:#455570;font-size:13px;min-width:0}
+input,select{width:100%;height:40px;padding:6px 10px;background:white;border:1px solid #c9d4e5;color:#182641;border-radius:7px;font-size:15px;font-weight:450}select:disabled,input:disabled{background:#f4f6fa;color:#61708a;opacity:1;cursor:default}
+.bottom{grid-column:1/-1;border-top:1px solid #eef0f5;padding-top:12px}.bottom label{flex-direction:row;align-items:center;gap:7px}
+.bottom input[type=number]{width:75px;height:34px}.bottom input[type=checkbox]{width:17px;height:17px;accent-color:#2454c9}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);margin:14px 0;gap:12px}.stats div{padding:13px 17px}.stats strong{font-size:24px;display:block;letter-spacing:-.4px}.green{color:#08724e}.amber{color:#9a5008}
+.stats .best{background:#e5f6ef;border-color:#b9e8d1}.stats .best small{color:#225c4d}
+#notice{border-radius:8px;background:#fff2d6;color:#774907;padding:12px 15px;margin-top:12px;white-space:pre-line}
+#summary{padding:12px 1px 0}.results{display:grid;grid-template-columns:minmax(258px, .42fr) minmax(0,1fr);gap:14px;align-items:start}
+#options{display:grid;gap:9px;max-height:520px;overflow:auto;margin-top:14px;padding:2px}
+#options button{background:#f8fafc;border:1px solid #dce5f0;color:#182641;text-align:left;width:100%;padding:12px}
+#options button.active{border-color:#3366d9;background:#edf3ff;box-shadow:0 0 0 1px #3366d9 inset}
+#options span{display:flex;align-items:center;justify-content:space-between;gap:6px}#options b{white-space:nowrap}#options small{display:block;font-weight:450;margin-top:4px}
+.line{justify-content:space-between}.number{font-weight:700;font-size:16px}.pill{font-weight:620;font-size:12px;color:#2651ac;background:#edf3ff;padding:3px 9px;border-radius:20px}
+#description{margin:10px 0 12px;color:#41516a}#effect{padding:10px 13px;border-radius:7px;background:#f0f5fd;color:#234374;margin-bottom:12px}
+.scroll{overflow:auto;max-height:382px;border-radius:9px;border:1px solid #e4e9f1}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 13px;text-align:left;white-space:nowrap;border-bottom:1px solid #edf1f7}
+th{background:#f5f8fc;position:sticky;top:0;font-size:12px;color:#4e5f77}td:last-child,th:last-child{text-align:right}td:nth-child(3){font-weight:650}td:nth-child(4){color:#53647c;font-size:13px}tr:last-child td{border-bottom:0}
+td.trip{color:#2047ae;background:#edf3fe}details{margin-top:14px}summary{cursor:pointer;font-weight:650}details p{margin-top:8px}
+footer{padding:16px 2px 36px}ul{margin:10px 0;padding-left:20px}li{margin:6px 0}[hidden]{display:none!important}
+@media(max-width:890px){form{grid-template-columns:1fr 1fr}.results{grid-template-columns:1fr}.stats{gap:7px}.stats strong{font-size:21px}.bar{gap:10px}.card{padding:14px}.bottom{gap:9px}.actions{gap:7px}.bar #source{width:100%}}
+@media(max-width:555px){.brand{font-size:18px}.brand span{font-size:13px}main,.bar{width:94%}label:first-child,form button{grid-column:1/-1}input,select{font-size:14px}.stats{grid-template-columns:1fr 1fr}.stats div{padding:10px 13px}td,th{padding:8px}h1{font-size:23px}.scroll table{font-size:13px}.bottom label:first-child{width:100%}.bottom input[type=number]{width:70px}#options{max-height:300px}#pickDate{grid-column:1/-1}}
+</style></head>
+<body><header><div class="bar"><div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="#bfd5ff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="26" height="23" rx="5"/><path d="M3 13h26M10 3v6M22 3v6M10 20l4 4 8-8" /></svg>АвтоГраф<span>Помощник 2.0</span></div>
+<div class="actions"><span id="source">Учебные графики</span><button id="reset" hidden>Вернуть примеры</button><button id="open">Открыть копию R11</button>
+<input id="file" type="file" hidden accept=".lcbackup,.json"></div></div></header>
+<main><div class="intro"><h1>Подбор графика до нормы</h1>
+<p>Предпросмотр без записи. Можно открыть локальную копию .lcbackup или labor_control.json. Данные остаются в браузере до закрытия страницы.</p></div>
+<form id="settings" class="card">
+<label>Сотрудник<select id="employee"></select></label>
+<label>Год<select id="year"></select></label>
+<label>Период<select id="period"><option value="1">Год</option></select></label>
+<label id="pickDate">Менять с даты<input id="start" type="date" required></label>
+<button type="submit">Рассчитать варианты</button>
+<div class="bottom">
+<label><input id="allow" type="checkbox">Разрешить подбор часов в расчёте</label>
+<label>от<input type="number" step="0.1" min="1" max="11" id="low" value="9" required></label>
+<label>до<input type="number" step="0.1" min="1" max="11" id="high" value="11" required>ч</label>
+<small>Только существующие смены в заданном диапазоне. Шаг 0,1 ч.</small>
+</div></form>
+<div id="notice" role="status" hidden></div>
+<div id="output" hidden>
+<p id="summary" class="muted"></p><div id="stats" class="stats"></div>
+<div id="results" class="results" hidden><section class="card"><div class="line"><h2>Варианты</h2><span class="pill" id="count"></span></div>
+<div id="options"></div></section>
+<section class="card"><div class="line"><h2 id="title"></h2><span class="number" id="residual"></span></div>
+<p id="description"></p><div id="effect"></div>
+<div class="scroll" tabindex="0"><table><thead><tr><th>Дата</th><th>Было</th><th>Станет</th><th>Изменение</th><th>Часы</th></tr></thead><tbody id="changes"></tbody></table></div></section>
+</div>
+<details class="card" id="audit"><summary>Что проверил помощник</summary><div id="notes"></div></details>
+</div>
+<footer class="muted">Опытная версия для АГ-24.1. Решение принимает техник. Учитываются данные открытой копии. Выгрузки ИСАТ и «Разукрашка» не подключены.</footer>
+</main><script>/*OFFLINE_BUNDLE*/</script></body></html>
