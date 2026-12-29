@@ -48,7 +48,9 @@ function simulate(s) {
   const b=plan+units(s.carry)-units(s.norm);
   out.initial=out.residual=b/1000;
   out.plan=plan/1000;
-  if (issues.length || !b) return out;
+  // The card already requires a new point. Compute the original totals, but
+  // only propose hour changes after a compatible handover has been checked.
+  if (issues.length || !b || (s.transfer && !s.route?.handover)) return out;
   const sign=-Math.sign(b), pool=[];
   function skip(key) { out.excluded[key]=(out.excluded[key]||0)+1; }
   for (const [i,row] of rows.entries()) {

@@ -56,7 +56,12 @@ function coverage(s) {
       const {old,leave,join}=r.handover;
       const before=boundFlights(old);
       const oldTrip=before.find(f=>f.date===leave), newTrip=fs.find(f=>f.date===join);
-      if (old.point!==r.point || !old.cycle || old.handover || !oldTrip || !newTrip ||
+      const allowedPoint=s.transfer?
+        old.point===s.transfer.from && r.point===s.transfer.to && r.point===s.cardPoint &&
+        old.point!==r.point && !old.individual && !r.individual &&
+        before.find(f=>f.date>=s.editFrom)?.date===leave:
+        old.point===r.point;
+      if (!allowedPoint || !old.cycle || old.handover || !oldTrip || !newTrip ||
           oldTrip.phase!==newTrip.phase || leave<s.editFrom || join<s.editFrom ||
           leave>s.to || join>s.to) {
         result.errors.push('HANDOVER');

@@ -8,6 +8,12 @@ const {reasons}=require('./preview.cjs');
 const $=id=>document.getElementById(id);
 const msg={
   ...reasons,FILE:'Выберите файл .lcbackup с базой R11 или исходный labor_control.json.',
+  POINT_MISSING:'В карточке сотрудника не указан пункт сбора. Проверьте карточку.',
+  POINT_HISTORY:'Не удалось однозначно определить прежний график по датам ДП и направлениям. Проверьте исходный график и согласованные полёты.',
+  POINT_FLIGHTS:'Для пункта сбора из карточки нет подходящих согласованных рейсов. Проверьте циклы, направления и дату начала изменений.',
+  POINT_ANCHOR:'До выбранной даты нет опорного рейса. Проверьте начало графика и дату перехода.',
+  POINT_NO_NEXT:'До конца периода больше нет ДП для замены. Проверьте дату начала изменений.',
+  PERSONAL_POINT:'Пункт сбора в личных рейсах отличается от карточки. Проверьте назначения сотрудника. Личные рейсы сохранены без изменений.',
   METRICS:'Часы графика расходятся с итогом R11. Проверьте редакцию и перенос.',
   REVISION:'Не удалось однозначно определить действующую редакцию.',
   INDIVIDUAL:'В этом году нужно минимум два личных рейса. Общий цикл вместо них не подставляется.',
@@ -25,6 +31,7 @@ const node=(tag,text,cls='')=>{
   const e=document.createElement(tag);e.className=cls;e.textContent=text;return e;
 };
 const kind=q=>q.kind==='HOURS'?(q.method==='DISTRIBUTE'?'Распределить часы':'Минимум правок часов'):
+  q.toPoint?(q.kind==='COMBINED'?'Новый пункт и часы':'Новый пункт сбора'):
   q.individual?(q.kind==='COMBINED'?'Личный рейс и часы':'Личный рейс'):
   q.kind==='COMBINED'?'Рейсы и часы':'Только рейсы';
 const color=n=>n===0?'green':'amber';
@@ -91,7 +98,7 @@ function selectData(data,demo) {
   const people=data.employees.filter(e=>tabs.has(e.id)).sort((a,b)=>String(a.tab_no).localeCompare(String(b.tab_no),'ru',{numeric:true}));
   if (!people.length) throw Error('GAPS');
   const samples=['Вахта и рейсы','Проверка РВД','Пятидневка','Личные рейсы и смены',
-    'Год · переработка и 4 отпуска','Год · недоработка и 4 отпуска'];
+    'Год · переработка и 4 отпуска','Год · недоработка и 4 отпуска','Смена пункта · Сургут → Тюмень'];
   db=data; training=demo;
   $('source').textContent=demo?'Учебные графики':'Локальная копия R11';
   $('reset').hidden=demo;
@@ -114,6 +121,8 @@ function showOption(s,q,button) {
   $('residual').textContent='Баланс '+hours(q.balance,true);
   $('description').textContent=q.kind==='HOURS'?
     'Даты перелётов и вид графика сохраняются. Меняется только длительность смен.':
+    q.toPoint?direction(s,q)+' · '+q.fromPoint+' '+date(q.leave)+' → '+q.toPoint+' '+date(q.join)+
+      '. Далее действует график «'+q.schedule+'». Даты до '+date(s.editFrom)+' остаются без изменений.':
     q.individual?direction(s,q)+
       ' с '+date(q.leave)+' на '+date(q.join)+'. Рейс из графика «'+q.schedule+'», пункт сбора «'+s.route.point+
       '». Остальные рейсы сохраняются. Перенос нужно согласовать.':
@@ -127,17 +136,21 @@ function showOption(s,q,button) {
   }
   const math=q.kind==='COMBINED'?'После смены рейсов '+hours(q.rotation.balance,true)+', после правки часов '+hours(q.balance,true)+'.':
     'Изменение плана '+hours(q.balance-q.initial,true)+'.';
-  const outcome=q.balance===0?' Норма соблюдена.':q.balance*q.initial<0?
+  const outcome=q.balance===0?' Норма соблюдена.':q.toPoint && Math.abs(q.balance)>Math.abs(q.initial)?
+    ' После смены пункта отклонение от нормы увеличится на '+hours(Math.abs(q.balance)-Math.abs(q.initial))+'.':q.balance*q.initial<0?
     ' Баланс переходит через ноль. Проверьте остаток.':' До нормы остаётся '+hours(Math.abs(q.balance))+'.';
   $('effect').textContent=math+outcome;
   const rows=$('changes');rows.replaceChildren();
   for(const c of q.changes) {
     const t=rows.insertRow();
-    const label=c.before==='ДП'&&c.after==='ДП'?(c.now==='WORK'?'Выезд → заезд':'Заезд → выезд'):
+    const label=q.toPoint && c.before==='ДП' && c.after==='ДП' && c.was===c.now?
+      (c.now==='WORK'?'Заезд':'Выезд')+' · '+q.fromPoint+' → '+q.toPoint:
+      c.before==='ДП'&&c.after==='ДП'?(c.now==='WORK'?'Выезд → заезд':'Заезд → выезд'):
       c.after==='ДП'?(c.now==='WORK'?'Заезд':'Выезд'):c.before==='ДП'?'Рейс перенесён':
       c.after==='В'?'Выходной':c.before==='В'?(c.after.startsWith('1/')?'Дневная смена':c.after.startsWith('2/')?'Ночная смена':'Рабочая смена'):'Длина смены';
     const delta=decode(c.after).hours-decode(c.before).hours;
-    for(const text of [date(c.date),c.before,c.after,label,hours(delta,true)]) {
+    const point=q.toPoint && c.after==='ДП' && c.before!=='ДП'?' · '+q.toPoint:'';
+    for(const text of [date(c.date),c.before,c.after,label+point,hours(delta,true)]) {
       const td=t.insertCell();td.textContent=text;if(text==='ДП') td.classList.add('trip');
     }
   }
@@ -178,9 +191,11 @@ function switchPanel(s) {
 $('switchForm').oninput=()=>$('switchResult').replaceChildren();
 $('switchFirst').onchange=()=>{if($('switchFirst').value>$('switchLast').value) $('switchLast').value=$('switchFirst').value};
 function render(s,r) {
-  switchPanel(s);
+  if(!s.transfer) switchPanel(s);
   $('output').hidden=false;
-  $('summary').textContent=[s.schedule||'Текущий график',s.route?.individual?'Личных рейсов за год — '+s.route.flights.length:'',date(s.from)+' – '+date(s.to),
+  const origin=s.transfer?'Пункт сбора в карточке — '+s.cardPoint+'. По прежнему графику — '+s.transfer.from+
+    '. Изменения с '+date(s.editFrom):s.schedule||'Текущий график';
+  $('summary').textContent=[origin,s.route?.individual?'Личных рейсов за год — '+s.route.flights.length:'',date(s.from)+' – '+date(s.to),
     'Перенос '+hours(s.carry),s.fixedBefore?'До '+date(s.fixedBefore)+' сохранены исходные В':''].filter(Boolean).join(' · ');
   const best=r.options[0]?.balance ?? r.initial;
   for(const [label,n,sign] of [['Норма',r.norm],['План редакции',r.plan],['Сейчас',r.initial,true],
@@ -209,14 +224,18 @@ function render(s,r) {
     lines.push((msg[code]||code)+(d?' · '+date(d):'')+
       (last?' – '+date(last)+' ('+length(d,last)+' дн.)':'')+(count>1?' · вариантов '+count:''));
   for(const [code,n] of Object.entries(r.local.excluded)) lines.push((msg[code]||code)+' · '+n);
-  if (s.route?.individual) lines.push('Проверены даты личных рейсов, пункт сбора и чередование заездов и выездов. Первый рейс закреплён. Остальные можно сравнивать по одному.');
+  if (s.transfer) lines.push('Смена пункта задана карточкой. Подбор начинается с первой ДП с указанной даты. Показаны и варианты, которые не улучшают баланс.');
+  else if (s.route?.individual) lines.push('Проверены даты личных рейсов, пункт сбора и чередование заездов и выездов. Первый рейс закреплён. Остальные можно сравнивать по одному.');
   else if (s.route) lines.push('Допускается один переход на другой график. Для каждого рейса проверяются дата, пункт сбора и направление вахты.');
   lines.push('В и ДП засчитываются в минимум четырёх выходных. Для перехода из дня в ночь нужен В, без ДП. Из ночи в день можно сразу.');
   lines.push('Сведения о работе на В или ДП требуют проверки техника. Отсутствие записи не подтверждает отдых.');
   $('audit').open=!r.options.length;
   const ul=node('ul','');for(const line of lines)ul.append(node('li',line));$('notes').append(ul);
   if (!r.options.length) {
-    if ($('notice').hidden) info(!r.initial?'Баланс уже равен нулю. Изменения не нужны.':
+    if ($('notice').hidden && s.transfer) {
+      const reason=Object.keys(r.rejected)[0];
+      info('Переход на пункт «'+s.cardPoint+'» не подобран. '+(msg[reason]||'Проверьте ограничения ниже.'));
+    } else if ($('notice').hidden) info(!r.initial?'Баланс уже равен нулю. Изменения не нужны.':
       'В заданных пределах улучшить баланс не удалось. '+(r.rejected.PERSONAL_FIXED?msg.PERSONAL_FIXED:lines[0]||'Проверьте рейсы и диапазон часов.'));
     return;
   }

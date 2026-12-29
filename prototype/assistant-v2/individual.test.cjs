@@ -217,6 +217,13 @@ function replay(db,s,options) {
   }.toString()+')('+JSON.stringify(options)+')');
   assert.deepEqual(JSON.parse(scores),options.map(q=>q.balance));
 }
+for(const limited of [true,false]) integration('Сверка перехода Сургут → Тюмень с АГ-24.1 · подбор часов '+limited,()=>{
+  const db=example(),s=sample(db,limited?{}:{range:null},7),r=compareOptions(s);
+  assert.equal(r.options.length,limited?12:6);
+  assert.equal(r.initial,10.6);
+  assert.equal(r.options[0].balance,limited?0:10.6);
+  replay(db,s,r.options);
+});
 for(const [id,bal] of [[4,-45],[5,294.6],[6,-217]]) {
   for(const limited of [true,false]) integration('Пересчёт всех решений в АГ-24.1 · Т-00'+id+' · диапазон '+limited,()=>{
     const db=example(),s=sample(db,limited?{}:{range:null},id),source=JSON.stringify(s);

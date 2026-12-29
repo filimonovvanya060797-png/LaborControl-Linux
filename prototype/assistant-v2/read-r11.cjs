@@ -115,23 +115,23 @@ function personalRoute(db,scope,rows) {
   return {name:type.name,cycle,point,individual:true,employee:String(e.tab_no),flights};
 }
 
-function catalog(db,scope,assigned) {
-  const {e,r,m,api}=scope;
-  const point=e.collection_point,name=r?.schedule_type||e.schedule_type;
+function atPoint(db,scope,point,strictName) {
+  const {e,m,api}=scope;
+  const employee={...e,collection_point:point};
   const alternatives=[];
   for (const row of db.schedule_types) {
-    if (!point || row.collection_point!==point || row.active===false) continue;
-    const t=api.scheduleObjFor(e,row.name),cycle=Number(t?.cycle_id);
+    if (!point || row.collection_point!==point || !available(row)) continue;
+    const t=api.scheduleObjFor(employee,row.name),cycle=Number(t?.cycle_id);
     if (!cycle || !['A','B'].includes(t.phase)) continue;
     const cycles=db.flight_cycles.filter(c=>Number(c.id)===cycle && c.collection_point===point &&
-      c.active!==false && (!c.year || Number(c.year)===Number(m.from.slice(0,4))));
+      available(c) && (!c.year || Number(c.year)===Number(m.from.slice(0,4))));
     if (cycles.length!==1) continue;
     const flights=[];
     for(const f of db.flight_dates) {
       if(f.collection_point!==point || Number(f.cycle_id)!==cycle || !available(f)) continue;
       const seq=api.flightSeq(f);
       if(!seq || !validDate(f.date)) {
-        if(!assigned.length && row.name===name) throw Error('FLIGHT_DATA');
+        if(row.name===strictName) throw Error('FLIGHT_DATA');
         flights.length=0;
         break;
       }
@@ -140,8 +140,43 @@ function catalog(db,scope,assigned) {
     flights.sort((a,b)=>a.date.localeCompare(b.date));
     alternatives.push({name:t.name,cycle,point,flights});
   }
-  const route=assigned.length ? personalRoute(db,scope,assigned) : alternatives.find(t=>t.name===name);
-  return {name,route,alternatives};
+  return alternatives;
+}
+
+// The card has a current point, but no effective date or point history.
+// Reconstruct only the saved plan, never claim an employee actually flew.
+function catalog(db,scope,assigned,actual) {
+  const {e,r,m}=scope,point=e.collection_point,name=r?.schedule_type||e.schedule_type;
+  if(!point) throw Error('POINT_MISSING');
+  const alternatives=atPoint(db,scope,point,assigned.length?undefined:name);
+  if(assigned.length) return {route:personalRoute(db,scope,assigned),name,alternatives};
+  const current=alternatives.find(t=>t.name===name);
+  const trips=actual.filter(d=>d.plan==='ДП').sort((a,b)=>a.date.localeCompare(b.date));
+  function matches(t) {
+    const flights=t.flights.filter(f=>f.date>=m.from && f.date<=m.to);
+    return flights.length===trips.length && flights.every((f,i)=>
+      f.date===trips[i].date && f.phase===trips[i].state && (!i || f.date>flights[i-1].date));
+  }
+  if(current && matches(current)) return {name,route:current,alternatives};
+  const candidates=alternatives.filter(matches);
+  const points=new Set(db.schedule_types.map(t=>t.collection_point).filter(p=>p && p!==point));
+  if(trips.length>=2) {
+    for(const p of points) candidates.push(...atPoint(db,scope,p).filter(matches));
+  }
+  // A named active revision can disambiguate identical flight calendars.
+  const history=r?.schedule_type?candidates.filter(t=>t.name===r.schedule_type):candidates;
+  if(!history.length && current && !candidates.length) {
+    // Keep the precise coverage diagnostics for a missing slot. Never
+    // silently reverse an explicitly saved arrival or departure.
+    if(trips.some(d=>['WORK','FREE'].includes(d.state) &&
+      current.flights.some(f=>f.date===d.date && f.phase!==d.state))) throw Error('POINT_HISTORY');
+    return {name,route:current,alternatives};
+  }
+  if(history.length!==1 || trips.length<2) throw Error('POINT_HISTORY');
+  const route=history[0];
+  if(route.point===point) return {name:route.name,route,alternatives};
+  if(!alternatives.some(t=>t.flights.length)) throw Error('POINT_FLIGHTS');
+  return {name:route.name,route,alternatives,transfer:{from:route.point,to:point}};
 }
 
 function priorContext(all,from) {
@@ -173,7 +208,7 @@ function fromR11(db,scope,{editFrom,version,range,moveIndividual=false,newShift=
   const assigned=personal.filter(f=>f.date.slice(0,4)===m.from.slice(0,4))
     .sort((a,b)=>a.date.localeCompare(b.date));
   const rotating=!!assigned.length || actual.some(d=>d.plan==='ДП');
-  const {route,alternatives,name}=rotating?catalog(db,scope,assigned):{name:r?.schedule_type||e.schedule_type};
+  const {route,alternatives,name,transfer}=rotating?catalog(db,scope,assigned,actual):{name:r?.schedule_type||e.schedule_type};
   if(!['','auto','1','2'].includes(newShift)) throw Error('LABELLED');
   if (rotating && !route) throw Error('CYCLE');
   const allowed={};
@@ -199,6 +234,8 @@ function fromR11(db,scope,{editFrom,version,range,moveIndividual=false,newShift=
   s.moveIndividual=!!route?.individual && moveIndividual===true;
   s.newShift=newShift;
   s.schedule=name;
+  s.cardPoint=e.collection_point;
+  if(transfer) s.transfer=transfer;
   s.review=scope.review;
   s.alternatives=rotating?alternatives:[];
   return s;

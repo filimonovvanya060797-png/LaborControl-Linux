@@ -12,7 +12,8 @@ function total(s,days) {
   return n/1000;
 }
 function routeError(s,t) {
-  if (!t?.point || t.point!==s.route.point) return 'OTHER_POINT';
+  if (!t?.point || t.point!==(s.transfer?.to??s.route.point) ||
+      (s.cardPoint!==undefined && t.point!==s.cardPoint)) return 'OTHER_POINT';
   if (!t.cycle || !t.name || t.handover) return 'CYCLE';
   const fs=boundFlights(t);
   if (!fs.length) return 'FLIGHTS';
@@ -64,7 +65,7 @@ function rebuild(s,original,target,leave,join) {
     const was=phaseAt(original,date),now=phaseAt(next,date);
     const isTrip=next.flights.includes(date);
     const oldTrip=d.plan==='ДП';
-    if (was===now && oldTrip===isTrip) { days.push(d); continue; }
+    if (was===now && oldTrip===isTrip && !(s.transfer && isTrip && date>=join)) { days.push(d); continue; }
     if (date<s.editFrom || !now || protectedDate(d)) return {error:'PROTECTED_DATE',date};
     const plan=isTrip?'ДП':now==='WORK'?shift(date):'В';
     if(!plan) return {error:'NEED_SHIFT',date};
@@ -85,7 +86,9 @@ function validateOption(s,option) {
   check(s.version===s.currentVersion && ['employee','revision','version','from','to','editFrom']
     .every(k=>s[k]===option[k]));
   check(!diagnose(s).length && option.initial===total(s,s.days));
+  check(option.fromPoint===s.transfer?.from && option.toPoint===s.transfer?.to);
   if (option.kind==='HOURS') {
+    check(!s.transfer);
     verify(s,option);
     return true;
   }
@@ -128,7 +131,7 @@ function validateOption(s,option) {
     while (k+1<itinerary.length && itinerary[k+1].date<=d.date) k++;
     const f=itinerary[k],trip=f?.date===d.date;
     const c=changes.get(d.date),was=phaseAt(oldRange,d.date);
-    const different=was!==f?.phase || trip!==(d.plan==='ДП');
+    const different=was!==f?.phase || trip!==(d.plan==='ДП') || !!(s.transfer && trip && d.date>=join);
     let expected=d.plan;
     if (different) {
       check(f && d.date>=s.editFrom && !protectedDate(d));
@@ -147,7 +150,7 @@ function validateOption(s,option) {
   const result={...s,days,route};
   check(!changes.size && tripChanges===option.flights && !diagnose(result).length);
   check(!coverage(result).phases.some(p=>p.phase==='FREE' && length(p.first,p.last)<2));
-  check(net===units(option.balance) && Math.abs(net)<Math.abs(units(option.initial)));
+  check(net===units(option.balance) && (s.transfer || Math.abs(net)<Math.abs(units(option.initial))));
   return true;
 }
 
@@ -162,27 +165,33 @@ function compareOptions(s) {
     rec.count++;
     if (date && !rec.date) {rec.date=date;if(last) rec.last=last;}
   };
-  if (hours.initial===null || !hours.initial || diagnose(s).length) return result;
+  if (hours.initial===null || (!hours.initial && !s.transfer) || diagnose(s).length) return result;
   result.options=hours.options.map(p=>({...p,kind:'HOURS',editFrom:s.editFrom,flights:0}));
   if (!s.route) return result;
   if (s.quarter) { reject('QUARTER_ROUTES'); return result; }
   if (s.route.individual && !s.moveIndividual) { reject('PERSONAL_FIXED');return result; }
-  if (!s.alternatives?.some(t=>t.name!==s.route.name || t.cycle!==s.route.cycle)) {
+  if (!s.transfer && !s.alternatives?.some(t=>t.name!==s.route.name || t.cycle!==s.route.cycle)) {
     reject('NO_OTHER_TYPE'); return result;
   }
   if (![10,11].includes(s.nominal) || (!s.newShift && s.days.some(d=>/^[12]\//.test(d.plan)))) {
     reject('LABELLED'); return result;
   }
   const original=coverage(s),current=boundFlights(s.route),seen=new Set();
+  const start=s.transfer ? current.findIndex(f=>f.date>=s.editFrom && f.date<=s.to) : 1;
+  if (start<=0) {
+    reject(start===0?'POINT_ANCHOR':'POINT_NO_NEXT');
+    return result;
+  }
+  const end=s.transfer ? start+1 : current.length;
   for (const t of s.alternatives) {
     const error=routeError(s,t);
     if (error) { reject(error); continue; }
     if (s.alternatives.filter(x=>x.name===t.name && x.cycle===t.cycle).length!==1) {
       reject('CYCLE'); continue;
     }
-    if (t.name===s.route.name && t.cycle===s.route.cycle) continue;
+    if (!s.transfer && t.name===s.route.name && t.cycle===s.route.cycle) continue;
     const choices=boundFlights(t);
-    for (let i=1;i<current.length;i++) {
+    for (let i=start;i<end;i++) {
       const prev=current[i-1],out=current[i],next=current[i+1];
       if (out.date<s.editFrom || out.date<s.from || out.date>s.to || prev.phase===out.phase) continue;
       for (const f of choices) {
@@ -193,13 +202,14 @@ function compareOptions(s) {
         const candidate=rebuild(s,original,t,out.date,f.date);
         if (candidate.error) { reject(candidate.error,candidate.date,candidate.last); continue; }
         const balance=total(s,candidate.proposed.days);
-        if (Math.abs(balance)>=Math.abs(hours.initial)) { reject('NO_GAIN'); continue; }
+        if (!s.transfer && Math.abs(balance)>=Math.abs(hours.initial)) { reject('NO_GAIN'); continue; }
         const id=JSON.stringify(candidate.changes);
         if (seen.has(id)) continue;
         seen.add(id);
         const option={employee:s.employee,revision:s.revision,version:s.version,
           from:s.from,to:s.to,editFrom:s.editFrom,kind:'FLIGHTS',schedule:t.name,
           cycle:t.cycle,leave:out.date,join:f.date,initial:hours.initial,balance,
+          ...(s.transfer?{fromPoint:s.transfer.from,toPoint:s.transfer.to}:{}),
           individual:!!s.route.individual,newShift:s.newShift,
           changes:candidate.changes,flights:candidate.flights};
         validateOption(s,option);
@@ -219,6 +229,7 @@ function compareOptions(s) {
       }
     }
   }
+  if(s.transfer && !result.examined) reject('POINT_FLIGHTS');
   result.options.sort((a,b)=>Math.abs(a.balance)-Math.abs(b.balance) ||
     a.changes.length-b.changes.length || a.flights-b.flights ||
     (a.join||'').localeCompare(b.join||''));

@@ -62,7 +62,7 @@ function example() {
     db.days.push(d);
   }
   // Annual stress examples with the same four absences on opposite phases.
-  const annual='Годовой учебный пункт',jan='2026-01-01';
+  const annual='Сургут',jan='2026-01-01';
   for(const offset of [0,7,11,13,15,20,23]) {
     const point={collection_point:annual},cycle_id=10+offset;
     db.flight_cycles.push({...point,id:cycle_id,year:2026});
@@ -85,6 +85,20 @@ function example() {
     }
     for (const [i,start] of ['2026-03-16','2026-04-06','2026-06-22','2026-08-03'].entries())
       db.events.push({id:id*10+i,employee_id:id,event_type:'VACATION',date_from:start,date_to:add(start,6)});
+  }
+  // Same saved schedule as Т-006. Changing the card cleared the assigned type.
+  const collection_point='Тюмень';
+  db.employees.push({...db.employees.find(e=>e.id===6),id:7,tab_no:'Т-007',
+    collection_point,week_hours:36,schedule_type:''});
+  db.events.push({id:70,employee_id:7,event_type:'VACATION',date_from:'2026-03-16',date_to:'2026-03-22'});
+  for(const d of db.days.filter(d=>d.employee_id===6)) db.days.push({...d,employee_id:7});
+  for(const cycle of [17,21,23,25,30,33]) {
+    const cycle_id=cycle+100;
+    db.flight_cycles.push({collection_point,id:cycle_id,year:2026});
+    for(const t of db.schedule_types.filter(t=>t.cycle_id===cycle))
+      db.schedule_types.push({...t,collection_point,cycle_id,name:t.name.replace('Годовой','Тюмень')});
+    for(const f of db.flight_dates.filter(f=>f.cycle_id===cycle))
+      db.flight_dates.push({...f,collection_point,cycle_id});
   }
   return db;
 }
