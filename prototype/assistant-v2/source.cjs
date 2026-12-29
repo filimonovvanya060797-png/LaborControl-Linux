@@ -8,7 +8,7 @@ const names=('cAdd cD cDays cISO cEach iso daysInMonth calRows calendarDay offic
   'revisionCutMarker revisionUncutMarker deletedRevisionIds isMigrationRevision officialRevisionList '+
   'officialActiveRevision revisionDisplayNumber revisionCarryInfo revisionMetrics terminationDuringProbation '+
   'summaryDays sumPlan roundedBalance agOnLeave vacEvents vacReduction agNetHours activeRVD rvdKey '+
-  'flightSeq resolvedSchedulePhase scheduleObjFor').split(' ');
+  'flightSeq resolvedSchedulePhase scheduleObjFor flightRole flightMassVerify checkIndividualFlights').split(' ');
 function formulas(file) {
   const run=r11(file);
   if (!run("typeof agNetHours==='function' && typeof agShiftChecks==='function'"))
@@ -17,6 +17,6 @@ function formulas(file) {
   return 'function core(data,agYear,agMonth){\n'+
     'const state={data},summaryDayLookup=null;let agCalendarCache=null,o26=null;\n'+
     definitions+'\nreturn {calRows,accPeriod,accNorm,sumPlan,employeeShiftHours,officialRevisionList,'+
-    'revisionMetrics,activeRVD,rvdKey,flightSeq,scheduleObjFor};\n}';
+    'revisionMetrics,activeRVD,rvdKey,flightSeq,scheduleObjFor,flightRole,checkIndividualFlights};\n}';
 }
 module.exports={formulas};

@@ -47,6 +47,45 @@ function example() {
   }
   db.events.push({employee_id:2,id:1,event_type:'VACATION',date_from:'2026-11-02',date_to:'2026-11-08'});
   db.rvd.push({employee_id:2,id:2,date_from:'2026-10-10',date_to:'2026-10-10',rest_date:'2026-11-16'});
+  // One assigned route, including a permitted change through В on 15 November
+  // and a direct night-to-day change on the 23rd.
+  db.employees.push({...db.employees[0],id:4,tab_no:'Т-004'});
+  for (const row of db.days.filter(d=>d.employee_id===1)) {
+    const d={...row,employee_id:4};
+    if(d.plan==='ДП') db.employee_flights.push({employee_id:4,collection_point:point,date:d.date,
+      kind:d.state==='WORK'?'Заезд':'Выезд'});
+    if(d.plan_hours) {
+      const night=(d.date>='2026-11-16'&&d.date<'2026-11-23')||d.date==='2026-12-31';
+      d.plan=night?'2/11':'1/11';
+      if(d.date==='2026-11-15') {d.plan='В';d.plan_hours=0;}
+    }
+    db.days.push(d);
+  }
+  // Annual stress examples with the same four absences on opposite phases.
+  const annual='Годовой учебный пункт',jan='2026-01-01';
+  for(const offset of [0,7,11,13,15,20,23]) {
+    const point={collection_point:annual},cycle_id=10+offset;
+    db.flight_cycles.push({...point,id:cycle_id,year:2026});
+    for (const phase of ['A','B']) db.schedule_types.push({...point,cycle_id,phase,
+      name:'Годовой '+(offset+1)+(phase==='B'?'.':''),active:true});
+    for(let date=add(jan,offset),i=0;date<=to;date=add(date,28),i++)
+      db.flight_dates.push({...point,cycle_id,date,sequence:i%2+1});
+  }
+  for(const id of [5,6]) {
+    const first=id===5;
+    db.employees.push({id,tab_no:'Т-00'+id,week_hours:first?36:40,shift_hours:11,
+      collection_point:annual,schedule_type:first?'Годовой 1':'Годовой 1.',hire_date:jan});
+    const rests=['2026-02-15','2026-05-27','2026-11-15'];
+    for(let date=jan,k=0;date<=to;date=add(date,1),k++) {
+      const work=(Math.floor(k/28)%2===0)===first;
+      const night=date>='2026-11-16'&&date<='2026-11-22';
+      const rest=!work || (!first && rests.includes(date));
+      const plan=k%28===0?'ДП':rest?'В':night?'2/11':'1/11';
+      db.days.push({employee_id:id,date,plan,plan_hours:/^[12]\//.test(plan)?11:0,state:work?'WORK':'FREE'});
+    }
+    for (const [i,start] of ['2026-03-16','2026-04-06','2026-06-22','2026-08-03'].entries())
+      db.events.push({id:id*10+i,employee_id:id,event_type:'VACATION',date_from:start,date_to:add(start,6)});
+  }
   return db;
 }
 module.exports={example};

@@ -93,7 +93,29 @@ function workRecords(db,api,e,m) {
   return {activeRVD:registry.concat(workEvents),events,review};
 }
 
-function catalog(db,scope) {
+const available=f=>f.active!==false && f.approved!==false && !f.cancelled && !f.draft;
+function personalRoute(db,scope,rows) {
+  const {e,m,api,r}=scope,point=e.collection_point;
+  if(rows.length<2) throw Error('INDIVIDUAL');
+  if(!point || rows.some(f=>f.collection_point && f.collection_point!==point)) throw Error('PERSONAL_POINT');
+  const type=api.scheduleObjFor(e,r?.schedule_type||e.schedule_type);
+  if(!type || !['A','B'].includes(type.phase)) throw Error('CYCLE');
+  const cycle='personal-'+e.id+'-'+m.from.slice(0,4);
+  const slots=new Set(db.flight_dates.filter(f=>f.collection_point===point && available(f))
+    .map(f=>f.date));
+  const flights=rows.map((f,i)=>{
+    const phase=api.flightRole(f.kind);
+    if(!available(f) || !slots.has(f.date)) throw Error('PERSONAL_DATE');
+    if(!phase || (i && rows[i-1].date===f.date) ||
+        (i && api.flightRole(rows[i-1].kind)===phase)) throw Error('PERSONAL_ORDER');
+    return {date:f.date,point,cycle,phase,approved:true};
+  });
+  // Run the controller's own validation on the same unmodified assignments.
+  api.checkIndividualFlights(e,rows);
+  return {name:type.name,cycle,point,individual:true,employee:String(e.tab_no),flights};
+}
+
+function catalog(db,scope,assigned) {
   const {e,r,m,api}=scope;
   const point=e.collection_point,name=r?.schedule_type||e.schedule_type;
   const alternatives=[];
@@ -106,16 +128,19 @@ function catalog(db,scope) {
     if (cycles.length!==1) continue;
     const flights=[];
     for(const f of db.flight_dates) {
-      if(f.collection_point!==point || Number(f.cycle_id)!==cycle || f.active===false ||
-         f.approved===false || f.cancelled || f.draft) continue;
+      if(f.collection_point!==point || Number(f.cycle_id)!==cycle || !available(f)) continue;
       const seq=api.flightSeq(f);
-      if(!seq || !validDate(f.date)) throw Error('FLIGHT_DATA');
+      if(!seq || !validDate(f.date)) {
+        if(!assigned.length && row.name===name) throw Error('FLIGHT_DATA');
+        flights.length=0;
+        break;
+      }
       flights.push({date:f.date,point,cycle,approved:true,phase:(seq===1)===(t.phase==='A')?'WORK':'FREE'});
     }
     flights.sort((a,b)=>a.date.localeCompare(b.date));
     alternatives.push({name:t.name,cycle,point,flights});
   }
-  const route=alternatives.find(t=>t.name===name);
+  const route=assigned.length ? personalRoute(db,scope,assigned) : alternatives.find(t=>t.name===name);
   return {name,route,alternatives};
 }
 
@@ -136,17 +161,20 @@ function priorContext(all,from) {
   return previous;
 }
 
-function fromR11(db,scope,{editFrom,version,range}) {
+function fromR11(db,scope,{editFrom,version,range,moveIndividual=false,newShift=''}) {
   const {e,r,m,calendar,api}=scope;
   if (!validDate(editFrom)||editFrom<m.from||editFrom>m.to) throw Error('PIVOT');
   const {activeRVD,events}=scope;
   const rows=db.days.filter(d=>d.employee_id===e.id);
   const actual=rows.filter(d=>d.date>=m.from && d.date<=m.to);
   if (actual.length!==length(m.from,m.to) || actual.some(d=>!d.plan)) throw Error('GAPS');
-  const rotating=actual.some(d=>d.plan==='ДП');
-  const {route,alternatives,name}=rotating?catalog(db,scope):{name:r?.schedule_type||e.schedule_type};
-  if (db.employee_flights.some(f=>f.employee_id===e.id&&f.date?.slice(0,4)===m.from.slice(0,4)))
-    throw Error('INDIVIDUAL');
+  const personal=db.employee_flights.filter(f=>f.employee_id===e.id);
+  if (personal.some(f=>!validDate(f.date))) throw Error('PERSONAL_DATE');
+  const assigned=personal.filter(f=>f.date.slice(0,4)===m.from.slice(0,4))
+    .sort((a,b)=>a.date.localeCompare(b.date));
+  const rotating=!!assigned.length || actual.some(d=>d.plan==='ДП');
+  const {route,alternatives,name}=rotating?catalog(db,scope,assigned):{name:r?.schedule_type||e.schedule_type};
+  if(!['','auto','1','2'].includes(newShift)) throw Error('LABELLED');
   if (rotating && !route) throw Error('CYCLE');
   const allowed={};
   if (range) {
@@ -168,6 +196,8 @@ function fromR11(db,scope,{editFrom,version,range}) {
   if (first && first>s.from && first<=editFrom && s.days.filter(d=>d.date<first).every(d=>d.plan==='В'))
     s.fixedBefore=first;
   s.nominal=api.employeeShiftHours(e);
+  s.moveIndividual=!!route?.individual && moveIndividual===true;
+  s.newShift=newShift;
   s.schedule=name;
   s.review=scope.review;
   s.alternatives=rotating?alternatives:[];

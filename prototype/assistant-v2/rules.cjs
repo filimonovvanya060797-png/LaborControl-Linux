@@ -45,7 +45,7 @@ function boundFlights(route) {
 // A clipped request does not shorten a whole phase. A final flight covers
 // at most 28 days. Days outside coverage stay explicitly unknown.
 function coverage(s) {
-  const result = {flights:[], phases:[], missing:[], errors:[]};
+  const result = {flights:[], phases:[], missing:[], errors:[], blocked:[]};
   const r = s.route;
   if (!r?.point || !r?.cycle) result.errors.push('CYCLE');
   else {
@@ -92,7 +92,10 @@ function coverage(s) {
         while (fs[end+1]?.phase==='WORK') end++;
         const until=fs[end+1]?add(fs[end+1].date,-1):add(fs[end].date,27);
         const error=phaseCheck(s,fs[start].date,until);
-        if (error) result.errors.push(error);
+        if (error) {
+          result.errors.push(error);
+          result.blocked.push({code:error,first:fs[start].date,last:until});
+        }
       }
     }
   }
@@ -146,6 +149,7 @@ function diagnose(s,details=[]) {
   const flightDates = new Set(flights?.flights);
   for (const e of flights?.errors || []) {
     if (e!=='COVERAGE') { issues.add(e); continue; }
+    if (!flights.missing.length) issues.add('COVERAGE');
     let first=flights.missing[0];
     for (const [i,date] of flights.missing.entries()) {
       if (add(date,1)!==flights.missing[i+1]) {
@@ -154,6 +158,7 @@ function diagnose(s,details=[]) {
       }
     }
   }
+  if (flights?.blocked.length) details.push(...flights.blocked);
   // Phases must come from the original roster, never inferred from an inserted В/ДП.
   for (const p of s.phases || []) {
     const error = phaseCheck(s,p.first,p.last);

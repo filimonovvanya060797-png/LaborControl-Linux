@@ -19,12 +19,45 @@ function routeError(s,t) {
   if (fs.some((f,i)=>!validDate(f.date) || !['WORK','FREE'].includes(f.phase) ||
       (i && (fs[i-1].date>=f.date || fs[i-1].phase===f.phase)))) return 'FLIGHT_DATA';
 }
+// An individual assignment stays an individual assignment. The common
+// schedule only supplies one matching slot and never replaces the other trips.
+function destination(s,target,leave,join) {
+  if (!s.route.individual) return target;
+  if (!s.moveIndividual || s.route.employee!==s.employee || join===leave) return null;
+  const current=boundFlights(s.route),i=current.findIndex(f=>f.date===leave);
+  if (i<=0 || current[i-1].date>=join || (current[i+1] && join>=current[i+1].date)) return null;
+  if (!boundFlights(target).some(f=>f.date===join && f.phase===current[i].phase)) return null;
+  return {...s.route,flights:current.map((f,j)=>i===j?{...f,date:join}:f)};
+}
+
+function assignment(s,original,next) {
+  const labelled=s.days.some(d=>/^[12]\//.test(d.plan));
+  if (!labelled && !['1','2'].includes(s.newShift)) return ()=>String(s.nominal);
+  if (['1','2'].includes(s.newShift)) return ()=>s.newShift+'/'+s.nominal;
+  if (s.newShift!=='auto') return ()=>null;
+  // Only look at retained work in this exact rotation. Never use a shift
+  // from the other side of a departure, or read a day/night flag from facts.
+  const anchors=s.days.filter(d=>/^[12]\//.test(d.plan) && !vacation(d) &&
+    phaseAt(original,d.date)==='WORK' && phaseAt(next,d.date)==='WORK' &&
+    !next.flights.includes(d.date));
+  return date=>{
+    const phase=next.phases.find(p=>p.phase==='WORK' && p.first<=date && date<=p.last);
+    if(!phase) return null;
+    const retained=anchors.filter(d=>d.date>=phase.first && d.date<=phase.last);
+    const left=retained.findLast(d=>d.date<date),right=retained.find(d=>d.date>date);
+    if (!left && !right || left && right && left.plan[0]!==right.plan[0]) return null;
+    return (left||right).plan[0]+'/'+s.nominal;
+  };
+}
+
 function rebuild(s,original,target,leave,join) {
-  const route={...target,handover:{old:s.route,leave,join}};
+  const selected=destination(s,target,leave,join);
+  if(!selected) return {error:'HANDOVER'};
+  const route={...selected,handover:{old:s.route,leave,join}};
   const next=coverage({...s,route});
-  if (next.errors.length) return {error:next.errors[0]};
+  if (next.errors.length) return {error:next.errors[0],date:next.blocked[0]?.first,last:next.blocked[0]?.last};
   if (next.phases.some(p=>p.phase==='FREE' && length(p.first,p.last)<2)) return {error:'SHORT_BREAK'};
-  const days=[],changes=[];
+  const days=[],changes=[],shift=assignment(s,original,next);
   let flights=0;
   for (const d of s.days) {
     const date=d.date;
@@ -33,16 +66,15 @@ function rebuild(s,original,target,leave,join) {
     const oldTrip=d.plan==='ДП';
     if (was===now && oldTrip===isTrip) { days.push(d); continue; }
     if (date<s.editFrom || !now || protectedDate(d)) return {error:'PROTECTED_DATE',date};
-    // Keep an explicitly assigned rest on an unchanged working phase. Never
-    // manufacture a day/night label when a new working day must be inserted.
-    const plan=isTrip?'ДП':now==='WORK'?String(s.nominal):'В';
+    const plan=isTrip?'ДП':now==='WORK'?shift(date):'В';
+    if(!plan) return {error:'NEED_SHIFT',date};
     if (isTrip || oldTrip) flights++;
     days.push({...d,plan,limits:undefined});
     if (plan!==d.plan || isTrip) changes.push({date,before:d.plan,after:plan,was,now});
   }
   const proposed={...s,route,days};
-  const problems=diagnose(proposed);
-  if (problems.length) return {error:problems[0]};
+  const details=[],problems=diagnose(proposed,details);
+  if (problems.length) return {error:problems[0],date:details.find(x=>x.code===problems[0])?.last};
   return {proposed,changes,flights};
 }
 
@@ -67,21 +99,30 @@ function validateOption(s,option) {
     check(new Set(merged.map(x=>x.date)).size===merged.length &&
       JSON.stringify(merged)===JSON.stringify(option.changes));
     check(hours.initial===rotation.balance && hours.balance===option.balance &&
-      ['leave','join','flights','schedule','cycle'].every(k=>rotation[k]===option[k]));
+      ['leave','join','flights','schedule','cycle','individual','newShift'].every(k=>rotation[k]===option[k]));
     return true;
   }
   check(option.kind==='FLIGHTS' && [10,11].includes(s.nominal) && !s.quarter);
-  check(!s.days.some(d=>/^[12]\//.test(d.plan)));
+  check(!!s.route?.individual===option.individual && s.newShift===option.newShift);
+  check(!s.days.some(d=>/^[12]\//.test(d.plan)) || ['1','2','auto'].includes(s.newShift));
   const matches=s.alternatives.filter(r=>r.name===option.schedule && r.cycle===option.cycle);
   check(matches.length===1 && !routeError(s,matches[0]));
   const {leave,join}=option;
-  const route={...matches[0],handover:{old:s.route,leave,join}};
+  const selected=destination(s,matches[0],leave,join);
+  check(selected && !routeError(s,selected));
+  const route={...selected,handover:{old:s.route,leave,join}};
   const changes=new Map(option.changes.map(c=>[c.date,c]));
   check(changes.size===option.changes.length && changes.size>0);
   const old=boundFlights(s.route).filter(f=>f.date<leave);
-  const replacement=boundFlights(matches[0]).filter(f=>f.date>=join);
+  const replacement=boundFlights(selected).filter(f=>f.date>=join);
   const itinerary=old.concat(replacement);
-  const oldRange=coverage(s);
+  if(s.route.individual) {
+    const original=boundFlights(s.route);
+    check(itinerary.length===original.length && itinerary.every((f,i)=>
+      f.phase===original[i].phase && f.date===(original[i].date===leave?join:original[i].date)));
+  }
+  const oldRange=coverage(s),newRange=coverage({...s,route});
+  const shift=assignment(s,oldRange,newRange);
   let k=-1,net=units(s.carry)-units(s.norm),tripChanges=0;
   const days=s.days.map(d=>{
     while (k+1<itinerary.length && itinerary[k+1].date<=d.date) k++;
@@ -91,7 +132,8 @@ function validateOption(s,option) {
     let expected=d.plan;
     if (different) {
       check(f && d.date>=s.editFrom && !protectedDate(d));
-      expected=trip?'ДП':f.phase==='WORK'?String(s.nominal):'В';
+      expected=trip?'ДП':f.phase==='WORK'?shift(d.date):'В';
+      check(expected);
       if (trip || d.plan==='ДП') tripChanges++;
     }
     if (c) {
@@ -115,19 +157,20 @@ function compareOptions(s) {
   const hours=simulate(s);
   const result={initial:hours.initial,plan:hours.plan,norm:s.norm,carry:s.carry,local:hours,
     options:[],rejected:{},examined:0};
-  const reject=(code,date)=>{
+  const reject=(code,date,last)=>{
     const rec=result.rejected[code] ||= {count:0};
     rec.count++;
-    if (date && !rec.date) rec.date=date;
+    if (date && !rec.date) {rec.date=date;if(last) rec.last=last;}
   };
   if (hours.initial===null || !hours.initial || diagnose(s).length) return result;
   result.options=hours.options.map(p=>({...p,kind:'HOURS',editFrom:s.editFrom,flights:0}));
   if (!s.route) return result;
   if (s.quarter) { reject('QUARTER_ROUTES'); return result; }
+  if (s.route.individual && !s.moveIndividual) { reject('PERSONAL_FIXED');return result; }
   if (!s.alternatives?.some(t=>t.name!==s.route.name || t.cycle!==s.route.cycle)) {
     reject('NO_OTHER_TYPE'); return result;
   }
-  if (![10,11].includes(s.nominal) || s.days.some(d=>/^[12]\//.test(d.plan))) {
+  if (![10,11].includes(s.nominal) || (!s.newShift && s.days.some(d=>/^[12]\//.test(d.plan)))) {
     reject('LABELLED'); return result;
   }
   const original=coverage(s),current=boundFlights(s.route),seen=new Set();
@@ -144,10 +187,11 @@ function compareOptions(s) {
       if (out.date<s.editFrom || out.date<s.from || out.date>s.to || prev.phase===out.phase) continue;
       for (const f of choices) {
         if (f.phase!==out.phase || f.date<=prev.date || f.date<s.editFrom || f.date<s.from ||
-            f.date>s.to || (next && f.date>next.date)) continue;
+            f.date>s.to || (next && f.date>next.date) ||
+            (s.route.individual && (f.date===out.date || f.date===next?.date))) continue;
         result.examined++;
         const candidate=rebuild(s,original,t,out.date,f.date);
-        if (candidate.error) { reject(candidate.error,candidate.date); continue; }
+        if (candidate.error) { reject(candidate.error,candidate.date,candidate.last); continue; }
         const balance=total(s,candidate.proposed.days);
         if (Math.abs(balance)>=Math.abs(hours.initial)) { reject('NO_GAIN'); continue; }
         const id=JSON.stringify(candidate.changes);
@@ -156,6 +200,7 @@ function compareOptions(s) {
         const option={employee:s.employee,revision:s.revision,version:s.version,
           from:s.from,to:s.to,editFrom:s.editFrom,kind:'FLIGHTS',schedule:t.name,
           cycle:t.cycle,leave:out.date,join:f.date,initial:hours.initial,balance,
+          individual:!!s.route.individual,newShift:s.newShift,
           changes:candidate.changes,flights:candidate.flights};
         validateOption(s,option);
         result.options.push(option);

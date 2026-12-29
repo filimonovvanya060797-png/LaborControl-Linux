@@ -1,7 +1,8 @@
 'use strict';
 const {readData,readScope,fromR11}=require('./read-r11.cjs');
 const {compareOptions,validateOption}=require('./rotations.cjs');
-const {decode}=require('./rules.cjs');
+const {decode,length}=require('./rules.cjs');
+const {checkSwitch}=require('./switch.cjs');
 const {example}=require('./demo.cjs');
 const {reasons}=require('./preview.cjs');
 const $=id=>document.getElementById(id);
@@ -9,7 +10,7 @@ const msg={
   ...reasons,FILE:'Выберите файл .lcbackup с базой R11 или исходный labor_control.json.',
   METRICS:'Часы графика расходятся с итогом R11. Проверьте редакцию и перенос.',
   REVISION:'Не удалось однозначно определить действующую редакцию.',
-  INDIVIDUAL:'Обнаружены индивидуальные полёты. Автоматический подбор по общему циклу остановлен.',
+  INDIVIDUAL:'В этом году нужно минимум два личных рейса. Общий цикл вместо них не подставляется.',
   EMPLOYMENT:'Границы редакции выходят за допустимый период работы.',
   PLAN_MISMATCH:'Часы в записи не совпадают с кодом смены.',
   GAPS:'В выбранном периоде есть пустые или повторяющиеся даты. Проверьте заполнение графика.',
@@ -24,6 +25,7 @@ const node=(tag,text,cls='')=>{
   const e=document.createElement(tag);e.className=cls;e.textContent=text;return e;
 };
 const kind=q=>q.kind==='HOURS'?(q.method==='DISTRIBUTE'?'Распределить часы':'Минимум правок часов'):
+  q.individual?(q.kind==='COMBINED'?'Личный рейс и часы':'Личный рейс'):
   q.kind==='COMBINED'?'Рейсы и часы':'Только рейсы';
 const color=n=>n===0?'green':'amber';
 const why=e=>msg[e.message]||'Данные не удалось проверить. Выберите другую копию или период.';
@@ -35,6 +37,10 @@ function info(text='') {
 }
 function clear() {
   version++;
+  $('switchPanel').hidden=true;
+  $('switchPanel').open=false;
+  $('switchForm').onsubmit=e=>e.preventDefault();
+  $('switchResult').replaceChildren();
   $('output').hidden=true;
   $('results').hidden=true;
   for(const id of ['stats','options','changes','notes','summary','effect','title','description','residual']) $(id).replaceChildren();
@@ -62,12 +68,19 @@ function selectEmployee() {
 function choosePeriod() {
   clear();
   $('start').value='';
+  $('flightControls').hidden=true;
+  $('moveIndividual').checked=false;
+  $('newShift').value='auto';
   try {
-    const {m}=scope();
+    const {e,m}=scope();
+    const individual=db.employee_flights.some(f=>f.employee_id===e.id&&String(f.date).startsWith($('year').value+'-'));
+    const flights=db.days.some(d=>d.employee_id===e.id && d.date>=m.from && d.date<=m.to && d.plan==='ДП');
+    $('moveLabel').hidden=$('personalTip').hidden=!individual;
+    $('flightControls').hidden=!!e.is_quarter || !(individual||flights);
     $('start').min=m.from;
     $('start').max=m.to;
     const now=new Date(),today=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
-    const pivot=training?'2026-11-15':today;
+    const pivot=training?(e.id>=5?'2026-07-01':'2026-11-15'):today;
     $('start').value=pivot<m.from||pivot>m.to?m.from:pivot;
     calculate();
   } catch(e) { info(why(e)); }
@@ -77,7 +90,8 @@ function selectData(data,demo) {
   const tabs=new Set(data.days.map(d=>d.employee_id));
   const people=data.employees.filter(e=>tabs.has(e.id)).sort((a,b)=>String(a.tab_no).localeCompare(String(b.tab_no),'ru',{numeric:true}));
   if (!people.length) throw Error('GAPS');
-  const samples=['Вахта и рейсы','Проверка РВД','Пятидневка'];
+  const samples=['Вахта и рейсы','Проверка РВД','Пятидневка','Личные рейсы и смены',
+    'Год · переработка и 4 отпуска','Год · недоработка и 4 отпуска'];
   db=data; training=demo;
   $('source').textContent=demo?'Учебные графики':'Локальная копия R11';
   $('reset').hidden=demo;
@@ -85,6 +99,9 @@ function selectData(data,demo) {
   selectEmployee();choosePeriod();
 }
 
+function direction(s,q) {
+  return s.route.flights.find(f=>f.date===q.leave)?.phase==='WORK'?'Заезд':'Выезд';
+}
 function showOption(s,q,button) {
   if(s.version!==version) {clear();info(msg.STALE);return;}
   validateOption(s,q);
@@ -97,7 +114,17 @@ function showOption(s,q,button) {
   $('residual').textContent='Баланс '+hours(q.balance,true);
   $('description').textContent=q.kind==='HOURS'?
     'Даты перелётов и вид графика сохраняются. Меняется только длительность смен.':
+    q.individual?direction(s,q)+
+      ' с '+date(q.leave)+' на '+date(q.join)+'. Рейс из графика «'+q.schedule+'», пункт сбора «'+s.route.point+
+      '». Остальные рейсы сохраняются. Перенос нужно согласовать.':
     '«'+s.schedule+'» → «'+q.schedule+'». Для сотрудника первый перенос рейса с '+date(q.leave)+' на '+date(q.join)+'. Дальше действует выбранный цикл.';
+  if(q.leave && direction(s,q)==='Выезд') {
+    const k=s.route.flights.findIndex(f=>f.date===q.leave);
+    const arrival=s.route.flights[k-1];
+    if(arrival?.phase==='WORK' && (k===1 || s.route.flights[k-2]?.phase==='FREE'))
+      $('description').textContent+=' Вахта с '+date(arrival.date)+' изменится с '+
+        (length(arrival.date,q.leave)-1)+' до '+(length(arrival.date,q.join)-1)+' дн.';
+  }
   const math=q.kind==='COMBINED'?'После смены рейсов '+hours(q.rotation.balance,true)+', после правки часов '+hours(q.balance,true)+'.':
     'Изменение плана '+hours(q.balance-q.initial,true)+'.';
   const outcome=q.balance===0?' Норма соблюдена.':q.balance*q.initial<0?
@@ -106,8 +133,9 @@ function showOption(s,q,button) {
   const rows=$('changes');rows.replaceChildren();
   for(const c of q.changes) {
     const t=rows.insertRow();
-    const label=c.after==='ДП'?(c.now==='WORK'?'Заезд':'Выезд'):c.before==='ДП'?'Рейс перенесён':
-      c.after==='В'?'Выходной':c.before==='В'?'Рабочая смена':'Длина смены';
+    const label=c.before==='ДП'&&c.after==='ДП'?(c.now==='WORK'?'Выезд → заезд':'Заезд → выезд'):
+      c.after==='ДП'?(c.now==='WORK'?'Заезд':'Выезд'):c.before==='ДП'?'Рейс перенесён':
+      c.after==='В'?'Выходной':c.before==='В'?(c.after.startsWith('1/')?'Дневная смена':c.after.startsWith('2/')?'Ночная смена':'Рабочая смена'):'Длина смены';
     const delta=decode(c.after).hours-decode(c.before).hours;
     for(const text of [date(c.date),c.before,c.after,label,hours(delta,true)]) {
       const td=t.insertCell();td.textContent=text;if(text==='ДП') td.classList.add('trip');
@@ -123,9 +151,36 @@ function explainReview(review) {
   return 'Нужна проверка техника. Подбор остановлен.\n'+lines.join('\n');
 }
 
+function switchPanel(s) {
+  const dates=s.days.filter(d=>d.date>=s.editFrom && /^[12]\//.test(d.plan));
+  if(!dates.length || s.review?.length) return;
+  $('switchPanel').hidden=false;
+  for(const id of ['switchFirst','switchLast']) {
+    $(id).min=s.editFrom;$(id).max=s.to;
+    $(id).value=dates[0].date;
+  }
+  $('switchMode').value=dates[0].plan[0]==='1'?'2':'1';
+  $('switchForm').onsubmit=e=>{
+    e.preventDefault();
+    if(s.version!==version) {clear();info(msg.STALE);return;}
+    const res=checkSwitch(s,{first:$('switchFirst').value,last:$('switchLast').value,shift:$('switchMode').value});
+    const out=$('switchResult');
+    out.className=res.code?'warn':'good';
+    if(res.code) {
+      out.textContent=[msg[res.code]||res.code,res.first&&date(res.first)+
+        (res.last && res.first!==res.last?' – '+date(res.last):'')].filter(Boolean).join(' · ');
+      return;
+    }
+    out.textContent='Переход допустим по проверенным правилам. Баланс остаётся '+hours(res.balance,true)+'.\n'+
+      res.changes.map(c=>date(c.date)+'   '+c.before+' → '+c.after).join('\n');
+  };
+}
+$('switchForm').oninput=()=>$('switchResult').replaceChildren();
+$('switchFirst').onchange=()=>{if($('switchFirst').value>$('switchLast').value) $('switchLast').value=$('switchFirst').value};
 function render(s,r) {
+  switchPanel(s);
   $('output').hidden=false;
-  $('summary').textContent=[s.schedule||'Текущий график',date(s.from)+' – '+date(s.to),
+  $('summary').textContent=[s.schedule||'Текущий график',s.route?.individual?'Личных рейсов за год — '+s.route.flights.length:'',date(s.from)+' – '+date(s.to),
     'Перенос '+hours(s.carry),s.fixedBefore?'До '+date(s.fixedBefore)+' сохранены исходные В':''].filter(Boolean).join(' · ');
   const best=r.options[0]?.balance ?? r.initial;
   for(const [label,n,sign] of [['Норма',r.norm],['План редакции',r.plan],['Сейчас',r.initial,true],
@@ -149,25 +204,28 @@ function render(s,r) {
     lines.push('Проверьте начало графика. Если до первого рейса стоят только В, укажите дату изменений с '+date(s.route.flights[0].date)+' или позднее.');
   if (r.local.reason) lines.push(msg[r.local.reason]);
   if(r.local.initial && r.local.capacity>0) lines.push('Допустимое изменение часов в исходных сменах до '+hours(r.local.capacity)+'.');
-  if (s.route && r.examined) lines.push('Рассмотрено переходов на другие графики по согласованным рейсам — '+r.examined+'.');
-  for(const [code,{count,date:d}] of Object.entries(r.rejected))
-    lines.push((msg[code]||code)+(d?' · '+date(d):'')+' · '+count);
+  if (s.route && r.examined) lines.push((s.route.individual?'Проверено переносов личного рейса — ':'Проверено переходов на другие графики — ')+r.examined+'.');
+  for(const [code,{count,date:d,last}] of Object.entries(r.rejected))
+    lines.push((msg[code]||code)+(d?' · '+date(d):'')+
+      (last?' – '+date(last)+' ('+length(d,last)+' дн.)':'')+(count>1?' · вариантов '+count:''));
   for(const [code,n] of Object.entries(r.local.excluded)) lines.push((msg[code]||code)+' · '+n);
-  if (s.route) lines.push('Допускается один переход на другой график. Для каждого рейса проверяются дата, пункт сбора и направление вахты.');
+  if (s.route?.individual) lines.push('Проверены даты личных рейсов, пункт сбора и чередование заездов и выездов. Первый рейс закреплён. Остальные можно сравнивать по одному.');
+  else if (s.route) lines.push('Допускается один переход на другой график. Для каждого рейса проверяются дата, пункт сбора и направление вахты.');
   lines.push('В и ДП засчитываются в минимум четырёх выходных. Для перехода из дня в ночь нужен В, без ДП. Из ночи в день можно сразу.');
   lines.push('Сведения о работе на В или ДП требуют проверки техника. Отсутствие записи не подтверждает отдых.');
   $('audit').open=!r.options.length;
   const ul=node('ul','');for(const line of lines)ul.append(node('li',line));$('notes').append(ul);
   if (!r.options.length) {
     if ($('notice').hidden) info(!r.initial?'Баланс уже равен нулю. Изменения не нужны.':
-      'В заданных пределах улучшить баланс не удалось. '+(lines[0]||'Проверьте рейсы и диапазон часов.'));
+      'В заданных пределах улучшить баланс не удалось. '+(r.rejected.PERSONAL_FIXED?msg.PERSONAL_FIXED:lines[0]||'Проверьте рейсы и диапазон часов.'));
     return;
   }
   $('results').hidden=false;$('count').textContent=String(r.options.length);
   for (const q of r.options) {
     const b=node('button',''),row=node('span', '');
     row.append(node('span',kind(q)),node('b',hours(q.balance,true),color(q.balance)));
-    b.append(row,node('small',(q.join?date(q.join)+' · ':'')+q.changes.length+' '+word(q.changes.length)));
+    const transfer=q.join?direction(s,q)+' '+date(q.leave).slice(0,5)+' → '+date(q.join).slice(0,5)+' · ':'';
+    b.append(row,node('small',transfer+q.changes.length+' '+word(q.changes.length)));
     b.onclick=()=>showOption(s,q,b);$('options').append(b);
   }
   showOption(s,r.options[0],$('options').firstChild);
@@ -179,14 +237,15 @@ function calculate() {
   try {
     const range=$('allow').checked?{min:+$('low').value,max:+$('high').value}:null;
     selected=scope();
-    const s=fromR11(db,selected,{version,range,editFrom:$('start').value});
+    const s=fromR11(db,selected,{version,range,editFrom:$('start').value,
+      moveIndividual:$('moveIndividual').checked,newShift:$('newShift').value});
     render(s,compareOptions(s));
   } catch(e) { clear();info([explainReview(selected?.review),why(e)].filter(Boolean).join('\n')); }
 }
 $('settings').onsubmit=e=>{e.preventDefault();calculate()};
 $('employee').onchange=()=>{clear();try{selectEmployee();choosePeriod()}catch(e){info(why(e))}};
 $('year').onchange=$('period').onchange=choosePeriod;
-for(const id of ['start','allow','low','high']) $(id).oninput=()=>{clear();toggleRange();info('Условия изменены. Нажмите «Рассчитать варианты».')};
+for(const id of ['start','allow','low','high','moveIndividual','newShift']) $(id).oninput=()=>{clear();toggleRange();info('Условия изменены. Нажмите «Рассчитать варианты».')};
 $('open').onclick=()=>$('file').click();
 $('reset').onclick=()=>{loadId++;selectData(example(),true)};
 $('file').onchange=async()=>{
