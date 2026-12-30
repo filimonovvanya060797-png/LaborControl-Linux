@@ -112,6 +112,39 @@ function execute(config, state) {
       assert.equal(getElement('flid').value,'','cancel must clear id');
     }
     if (step.verifyAutografUX) {
+      const rules=vm.runInContext(`(()=>{
+        const e=agEmployee(),before=state.data.days,events=state.data.events,results=[];
+        const rev={id:17,employee_id:e.id,status:'ACTIVE',effective_date:'2026-01-01',number:2};
+        function evaluate(plans,r,start='2026-01-01',year=2026){
+          state.data.days=plans.map((plan,i)=>({employee_id:e.id,date:cAdd(start,i),
+            plan,plan_hours:planInfo(plan).hours,state:planInfo(plan).state}));
+          const test=()=>revisionScopedValidation(e,year,r).issues
+            .filter(issue=>['daynight','rest4','6090'].includes(issue.rule))
+            .map(issue=>issue.phase?.count||issue.rule);
+          const direct=test();
+          if(JSON.stringify(withSummaryDayLookup(test))!==JSON.stringify(direct))throw Error('Несовпадение со сводом');
+          return direct;
+        }
+        try{
+          state.data.events=[];
+          for(const r of [null,rev]){
+            for(const plans of [['1/11','2/11'],['1/11','ДП','2/11'],['1/11','В','2/11'],['2/11','1/11'],
+              ['В','В','В','ДП',...Array(27).fill('11')],['В','В','В',...Array(28).fill('11')]]){
+              results.push(evaluate(plans,r));
+            }
+            for(const count of [59,60,61,89,90,91]){
+              results.push(evaluate(Array(count).fill('11'),r).filter(Number.isInteger));
+            }
+            results.push(evaluate(['1/11','ДП','2/11'],r,'2026-12-30',2027));
+            for(const year of [2026,2027]){
+              results.push(evaluate(Array(61).fill('11'),r,'2026-12-12',year).filter(Number.isInteger));
+            }
+          }
+          return results;
+        }finally{state.data.days=before;state.data.events=events}
+      })()`,ctx);
+      const expected=[['daynight'],['daynight'],[],[],[],['rest4'],[],[],[61],[89],[90],[91],['daynight'],[61],[61]];
+      assert.deepEqual(JSON.parse(JSON.stringify(rules)),[...expected,...expected],'phase and day/night rules');
       const el=getElement;
       el('fcpoint').value='Тюмень';el('fcfirst').value='2026-01-09';
       el('fcsecond').value='2026-01-30';el('fcyear').value='2026';
@@ -479,4 +512,36 @@ execute([
   {module:'autograf',section:'graph',archived:true,label:'archived official revision / monthly snapshot'},
   {module:'autograf',section:'graph',archived:true,view:'year',label:'archived official revision / year snapshot'}
 ],archived);
+// The individual route can use approved dates from different cycles. The cabin
+// shift belongs to the employee. Leave masks the plan, not the underlying row.
+for (const shift of [10, 11]) {
+  const input = fixture(true);
+  const e = input.data.employees[0];
+  Object.assign(e, {week_hours:40, shift_hours:shift, schedule_type:'Тюмень 7'});
+  const point = e.collection_point;
+  input.data.schedule_types = [{name:e.schedule_type,collection_point:point,phase:'A',active:true,cycle_id:3}];
+  input.data.flight_cycles = [3,4].map(id=>({id,collection_point:point}));
+  input.data.flight_dates = ['2026-01-07','2026-01-29'].map((date,i)=>
+    ({date,cycle_id:3+i,collection_point:point,sequence:1+i}));
+  input.data.employee_flights = input.data.flight_dates.map((x,i)=>
+    ({employee_id:1,date:x.date,collection_point:point,kind:i?'Улёт':'Прилёт'}));
+  input.data.events = [{employee_id:1,event_type:'VACATION',date_from:'2026-01-12',date_to:'2026-01-16'}];
+  const ctx = vm.createContext({input,console,URL,Blob,TextDecoder,TextEncoder,window:{},document:{},localStorage:{},setTimeout(){},clearTimeout(){}});
+  vm.runInContext(bootless,ctx,{timeout:15000});
+  const run = code=>vm.runInContext(code,ctx,{timeout:15000});
+  run('state=input;normalize();agYear=2026;agMonth=1;agTab="990001"');
+  const batch = run('flightMassCalcRow(agEmployee(),2026)');
+  assert.ok(batch.best,batch.hard);
+  assert.equal(batch.best.plan,16*shift);
+  const plan = run("buildByFlights(agEmployee(),'2026-01-07','2026-02-25')");
+  assert.equal(plan.monthly[0].plan,batch.best.plan);
+  assert.equal(plan.days['2026-01-12'].hours,shift);
+  assert.equal(plan.days['2026-01-07'].plan,'ДП');
+  assert.equal(plan.days['2026-01-29'].plan,'ДП');
+  assert.equal(plan.days['2026-01-30'].plan,'В');
+  assert.equal(run('state.data.flight_dates.length'),2);
+  run("state.data.employee_flights[1].kind='Прилёт'");
+  assert.match(run('flightMassCalcRow(agEmployee(),2026).hard'),/порядок/);
+  assert.throws(()=>run("buildByFlights(agEmployee(),'2026-01-07','2026-02-25')"),/порядок/);
+}
 console.log('R11 UI render smoke: PASS');

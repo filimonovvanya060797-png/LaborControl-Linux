@@ -13,6 +13,10 @@ function readData(text) {
     for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
     data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
   }
+  return tables(data);
+}
+
+function tables(data) {
   if (!Array.isArray(data?.employees) || !Array.isArray(data.days)) throw Error('FILE');
   const db={};
   for (const k of ['employees','calendar','days','events','notes','rvd','schedule_types','flight_cycles',
@@ -240,4 +244,4 @@ function fromR11(db,scope,{editFrom,version,range,moveIndividual=false,newShift=
   s.alternatives=rotating?alternatives:[];
   return s;
 }
-module.exports={readData,readScope,fromR11};
+module.exports={readData,tables,readScope,fromR11};

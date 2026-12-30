@@ -3,9 +3,15 @@ const {readData,readScope,fromR11}=require('./read-r11.cjs');
 const {compareOptions,validateOption}=require('./rotations.cjs');
 const {decode,length}=require('./rules.cjs');
 const {checkSwitch}=require('./switch.cjs');
-const {example}=require('./demo.cjs');
 const {reasons}=require('./preview.cjs');
-const $=id=>document.getElementById(id);
+function mount(root,core,live) {
+const $=id=>root.getElementById(id);
+function valid() {
+  if(!live || live.valid()) return true;
+  clear();
+  info(msg.STALE);
+  return false;
+}
 const msg={
   ...reasons,FILE:'Выберите файл .lcbackup с базой R11 или исходный labor_control.json.',
   POINT_MISSING:'В карточке сотрудника не указан пункт сбора. Проверьте карточку.',
@@ -54,6 +60,7 @@ function clear() {
   info();
 }
 function scope() {
+  if(live) return readScope(db,core,live.tab,live.year,live.month);
   return readScope(db,core,$('employee').value,+$('year').value,+$('period').value);
 }
 function toggleRange() {
@@ -63,9 +70,9 @@ function selectEmployee() {
   const who=db.employees.find(x=>String(x.tab_no)===$('employee').value);
   if (!who) throw Error('SCOPE');
   const years=Array.from(new Set(db.days.filter(d=>d.employee_id===who.id).map(d=>d.date.slice(0,4)))).sort();
-  $('year').replaceChildren(...years.map(y=>new Option(y,y)));
+  $('year').replaceChildren(...years.map(y=>new window.Option(y,y)));
   $('year').value=years.at(-1)||'';
-  $('period').replaceChildren(...(who.is_quarter?[1,2,3,4].map(q=>new Option(q+' квартал',(q-1)*3+1)):[new Option('Год',1)]));
+  $('period').replaceChildren(...(who.is_quarter?[1,2,3,4].map(q=>new window.Option(q+' квартал',(q-1)*3+1)):[new window.Option('Год',1)]));
   $('period').disabled=!who.is_quarter;
   $('allow').checked=training;
   $('low').value=training && who.id===3?4:9;
@@ -80,14 +87,15 @@ function choosePeriod() {
   $('newShift').value='auto';
   try {
     const {e,m}=scope();
-    const individual=db.employee_flights.some(f=>f.employee_id===e.id&&String(f.date).startsWith($('year').value+'-'));
+    const year=live?.year ?? $('year').value;
+    const individual=db.employee_flights.some(f=>f.employee_id===e.id&&String(f.date).startsWith(year+'-'));
     const flights=db.days.some(d=>d.employee_id===e.id && d.date>=m.from && d.date<=m.to && d.plan==='ДП');
     $('moveLabel').hidden=$('personalTip').hidden=!individual;
     $('flightControls').hidden=!!e.is_quarter || !(individual||flights);
     $('start').min=m.from;
     $('start').max=m.to;
     const now=new Date(),today=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
-    const pivot=training?(e.id>=5?'2026-07-01':'2026-11-15'):today;
+    const pivot=training?(e.id>=5?'2026-07-01':'2026-11-15'):(live?.date||today);
     $('start').value=pivot<m.from||pivot>m.to?m.from:pivot;
     calculate();
   } catch(e) { info(why(e)); }
@@ -102,7 +110,7 @@ function selectData(data,demo) {
   db=data; training=demo;
   $('source').textContent=demo?'Учебные графики':'Локальная копия R11';
   $('reset').hidden=demo;
-  $('employee').replaceChildren(...people.map(e=>new Option(String(e.tab_no)+' · '+(demo?samples[e.id-1]:e.full_name||'Сотрудник'),String(e.tab_no))));
+  $('employee').replaceChildren(...people.map(e=>new window.Option(String(e.tab_no)+' · '+(demo?samples[e.id-1]:e.full_name||'Сотрудник'),String(e.tab_no))));
   selectEmployee();choosePeriod();
 }
 
@@ -110,6 +118,7 @@ function direction(s,q) {
   return s.route.flights.find(f=>f.date===q.leave)?.phase==='WORK'?'Заезд':'Выезд';
 }
 function showOption(s,q,button) {
+  if(!valid()) return;
   if(s.version!==version) {clear();info(msg.STALE);return;}
   validateOption(s,q);
   for(const b of $('options').children) {
@@ -175,6 +184,7 @@ function switchPanel(s) {
   $('switchMode').value=dates[0].plan[0]==='1'?'2':'1';
   $('switchForm').onsubmit=e=>{
     e.preventDefault();
+    if(!valid()) return;
     if(s.version!==version) {clear();info(msg.STALE);return;}
     const res=checkSwitch(s,{first:$('switchFirst').value,last:$('switchLast').value,shift:$('switchMode').value});
     const out=$('switchResult');
@@ -251,6 +261,7 @@ function render(s,r) {
 }
 
 function calculate() {
+  if(!valid()) return;
   clear();
   let selected;
   try {
@@ -262,9 +273,19 @@ function calculate() {
   } catch(e) { clear();info([explainReview(selected?.review),why(e)].filter(Boolean).join('\n')); }
 }
 $('settings').onsubmit=e=>{e.preventDefault();calculate()};
+for(const id of ['start','allow','low','high','moveIndividual','newShift']) $(id).oninput=()=>{clear();toggleRange();info('Условия изменены. Нажмите «Рассчитать варианты».')};
+if(live) {
+  db=live.data;training=false;
+  $('allow').checked=false;
+  $('high').value=live.quarter?10:11;
+  toggleRange();
+  choosePeriod();
+  return;
+}
+
+const {example}=require('./demo.cjs');
 $('employee').onchange=()=>{clear();try{selectEmployee();choosePeriod()}catch(e){info(why(e))}};
 $('year').onchange=$('period').onchange=choosePeriod;
-for(const id of ['start','allow','low','high','moveIndividual','newShift']) $(id).oninput=()=>{clear();toggleRange();info('Условия изменены. Нажмите «Рассчитать варианты».')};
 $('open').onclick=()=>$('file').click();
 $('reset').onclick=()=>{loadId++;selectData(example(),true)};
 $('file').onchange=async()=>{
@@ -279,3 +300,5 @@ $('file').onchange=async()=>{
   }
 };
 selectData(example(),true);
+}
+module.exports={mount};

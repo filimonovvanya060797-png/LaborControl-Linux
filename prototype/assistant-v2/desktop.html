@@ -1,0 +1,27 @@
+<style>
+/*SHARED_STYLES*/
+:host{display:block;background:#f3f6fa;color:#16233c;font:15px/1.48 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{position:sticky;top:0;z-index:3}
+.bar{padding:12px 0;gap:12px}
+#person{font-weight:650;overflow-wrap:anywhere}
+#context{color:#ccdbf8;font-size:13px;margin-top:2px}
+#settings .r11-date-row button{grid-column:auto}
+#switchForm label{min-width:215px}
+#settings{grid-template-columns:minmax(185px,1fr) minmax(215px,238px) auto;margin-top:14px}
+#settings h1{font-size:19px;letter-spacing:-.25px}
+#settings p{font-size:13px;margin:4px 0 0;color:#465d80}
+footer{padding:12px 0 20px}
+@media(max-width:750px){#settings{grid-template-columns:1fr 1fr}#settings>div:first-child{grid-column:1/-1}.bar>div{flex:1;min-width:160px}}
+@media(max-width:555px){#settings{grid-template-columns:1fr}.bar{gap:4px}.bar button{padding:8px 10px}}
+</style>
+<header><div class="bar">
+<div><div id="person"></div><div id="context"></div></div>
+<button type="button" id="close" autofocus>Закрыть</button>
+</div></header>
+<main>
+<form id="settings" class="card">
+<div><h1>Помощник 2.2 · Подбор графика</h1>
+<p>Предпросмотр. Изменения в график не записываются.</p></div>
+<!--SHARED_CONTROLS-->
+<footer class="muted">Используются данные открытого графика. ИСАТ и «Разукрашка» пока не подключены.</footer>
+</main>

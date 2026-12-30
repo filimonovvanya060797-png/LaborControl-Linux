@@ -22,7 +22,8 @@ func (h *controller) r11AGCommit(w http.ResponseWriter, r *http.Request) {
 	if err != nil { r11WriteError(w,400,err); return }
 	kind := r11String(body,"Kind")
 	operations := map[string]string{
-		"vacations":"Отпуска записаны", "accept":"Предложение Помощника принято",
+        "phase_approval":"Подтверждение продолжительности вахты",
+		"vacations":"Отпуска записаны", "delete_vacation":"Отпуск удалён", "accept":"Предложение Помощника принято",
 		"reject":"Предложение Помощника отклонено", "rollover":"Продолжение графика записано",
 		"rvd":"Оформление РВД из графика", "cancel":"Отмена РВД из графика",
 	}
@@ -81,6 +82,17 @@ func r11AGVacations(root,body r11AGRow) (map[string]any,string,error) {
 
 func r11AGBatch(root,body r11AGRow,kind string) (map[string]any,string,error) {
 	if kind=="vacations" { return r11AGVacations(root,body) }
+	if kind=="delete_vacation" {
+		events,err := r11Array(root,"events")
+		if err!=nil { return nil,"",err }
+		id := r11Int(body,"EventID")
+		v,pos := r11FindRecordID(events,id)
+		if id<=0 || pos<0 || r11String(v,"event_type")!="VACATION" || r11Int(v,"employee_id")!=r11Int(body,"OwnerID") {
+			return nil,"",fmt.Errorf("отпуск не найден, обновите график")
+		}
+		r11SetArray(root,"events",append(events[:pos],events[pos+1:]...))
+		return map[string]any{"id":id},fmt.Sprintf("ОТ %d, %s — %s",id,r11String(v,"date_from"),r11String(v,"date_to")),nil
+	}
 	if kind=="grid" { return r11ApplyGrid(root,body) }
 	id,year := r11Int(body,"EmployeeID"),r11Int(body,"year")
 	employees,err := r11Array(root,"employees")
@@ -95,6 +107,7 @@ func r11AGBatch(root,body r11AGRow,kind string) (map[string]any,string,error) {
 	for _, d := range days { live[r11String(d,"date")] = d }
 	events,err := r11Array(root,"events")
 	if err!=nil { return nil,"",err }
+	if kind=="phase_approval" { return r11ApprovePhase(root,body,emp,days,events) }
 	var edits []r11GridEdit
 	if err:=json.Unmarshal(r11Raw(body,"GridEdits"),&edits);err!=nil || len(edits)>366 || (len(edits)==0 && kind!="cancel") {
 		return nil,"",fmt.Errorf("проверьте список дней")
