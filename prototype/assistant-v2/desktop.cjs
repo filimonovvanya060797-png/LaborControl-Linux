@@ -18,7 +18,7 @@ function openPreview() {
   const {e,year}=c,month=Number(agMonth),tag=state.ag_tag;
   const dialog=document.createElement('dialog');
   dialog.id='ag22Dialog';
-  dialog.setAttribute('aria-label','Помощник АвтоГрафа 2.2');
+  dialog.setAttribute('aria-label','Помощник АвтоГрафа 2.3');
   const host=document.createElement('div');
   dialog.append(host);
   const root=host.attachShadow({mode:'open'});
@@ -44,7 +44,7 @@ function openPreview() {
     dialog.showModal();
     const data=tables(state.data);
     data.days=agIndexedDays().get(e.id)||[];
-    mount(root,core,{data,year,month,tab:String(e.tab_no),date:selectedDate,quarter:e.is_quarter,valid});
+    mount(root,core,{data,year,month,tab:String(e.tab_no),valid});
     // The R11 picker emits an ISO input event only after a complete date.
     // Hide stale choices even while a date is still being typed.
     root.querySelector('[data-r11-for="start"]').addEventListener('input',()=>{

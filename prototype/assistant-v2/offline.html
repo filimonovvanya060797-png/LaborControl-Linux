@@ -2,7 +2,7 @@
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>АвтоГраф · Помощник 2.2</title>
+<title>АвтоГраф · Помощник 2.3</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#16233c;background:#f3f6fa;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 header{background:#15233d;color:white}main,.bar{width:min(1190px,96%);margin:auto}.bar,.line,.actions,.bottom{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -43,8 +43,20 @@ footer{padding:16px 2px 36px}ul{margin:10px 0;padding-left:20px}li{margin:6px 0}
 #switchResult.good{background:#e5f6ef;color:#136045}#switchResult.warn{background:#fff2d6;color:#774907}
 #personalTip{width:100%}#summary,#description{overflow-wrap:anywhere}
 @media(max-width:555px){#switchForm label,#switchForm button{width:100%}.flightControls label{width:100%}.flightControls select{width:100%}}
+#settings{grid-template-columns:minmax(140px,1.6fr) 95px minmax(112px,1fr) auto;align-items:center}
+#params{margin:0;min-width:0}
+#params summary{color:#2454b9;font-size:14px;padding:8px 0;cursor:pointer}
+#params[open]{grid-column:1/-1}
+.settingsRow{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin:6px 0 12px}
+#pickDate{max-width:100%}
+#params .flightControls{margin-top:12px}
+#more,#autoReset{background:#edf3ff;color:#1e4ab1}
+#more{width:100%;margin-top:8px}
+#options button[hidden]{display:none!important}
+@media(max-width:830px){#settings{grid-template-columns:1fr 1fr}}
+@media(max-width:555px){#settings{grid-template-columns:1fr}}
 </style></head>
-<body><header><div class="bar"><div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="#bfd5ff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="26" height="23" rx="5"/><path d="M3 13h26M10 3v6M22 3v6M10 20l4 4 8-8" /></svg>АвтоГраф<span>Помощник 2.2</span></div>
+<body><header><div class="bar"><div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="#bfd5ff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="26" height="23" rx="5"/><path d="M3 13h26M10 3v6M22 3v6M10 20l4 4 8-8" /></svg>АвтоГраф<span>Помощник 2.3</span></div>
 <div class="actions"><span id="source">Учебные графики</span><button id="reset" hidden>Вернуть примеры</button><button id="open">Открыть копию R11</button>
 <input id="file" type="file" hidden accept=".lcbackup,.json"></div></div></header>
 <main><div class="intro"><h1>Подбор графика до нормы</h1>
@@ -53,19 +65,23 @@ footer{padding:16px 2px 36px}ul{margin:10px 0;padding-left:20px}li{margin:6px 0}
 <label>Сотрудник<select id="employee"></select></label>
 <label>Год<select id="year"></select></label>
 <label>Период<select id="period"><option value="1">Год</option></select></label>
-<!--begin shared controls--><label id="pickDate">Менять с даты<input id="start" type="date" required></label>
-<button type="submit">Рассчитать варианты</button>
+<!--begin shared controls--><details id="params"><summary>Настройки подбора</summary>
+<div class="settingsRow">
+<label id="pickDate">Искать с даты (необязательно)<input id="start" type="date"></label>
+<button type="submit">Пересчитать</button>
+<button type="button" id="autoReset">Вернуть автоподбор</button>
+</div>
 <div class="bottom">
-<label><input id="allow" type="checkbox">Разрешить подбор часов в расчёте</label>
+<label><input id="allow" type="checkbox">Сравнить варианты с изменением часов</label>
 <label>от<input type="number" step="0.1" min="1" max="11" id="low" value="9" required></label>
 <label>до<input type="number" step="0.1" min="1" max="11" id="high" value="11" required>ч</label>
-<small>Только существующие смены в заданном диапазоне. Шаг 0,1 ч.</small>
+<small>Только существующие смены. Шаг 0,1 ч. Изменение часов требует согласования.</small>
 </div>
 <div id="flightControls" class="flightControls" hidden>
 <label>Новые смены после переноса<select id="newShift"><option value="auto">По графику этой вахты</option><option value="1">Дневные · 1/</option><option value="2">Ночные · 2/</option></select></label>
 <label id="moveLabel" hidden><input id="moveIndividual" type="checkbox">Сравнить перенос одного личного рейса</label>
 <small id="personalTip" hidden>Остальные личные рейсы закреплены. Для переноса понадобится согласование.</small>
-</div></form>
+</div></details></form>
 <div id="notice" role="status" hidden></div>
 <div id="output" hidden>
 <p id="summary" class="muted"></p><div id="stats" class="stats"></div>
@@ -78,7 +94,7 @@ footer{padding:16px 2px 36px}ul{margin:10px 0;padding-left:20px}li{margin:6px 0}
 </form>
 <div role="status" id="switchResult"></div></details>
 <div id="results" class="results" hidden><section class="card"><div class="line"><h2>Варианты</h2><span class="pill" id="count"></span></div>
-<div id="options"></div></section>
+<div id="options"></div><button type="button" id="more" hidden></button></section>
 <section class="card"><div class="line"><h2 id="title"></h2><span class="number" id="residual"></span></div>
 <p id="description"></p><div id="effect"></div>
 <div class="scroll" tabindex="0"><table><thead><tr><th>Дата</th><th>Было</th><th>Станет</th><th>Изменение</th><th>Часы</th></tr></thead><tbody id="changes"></tbody></table></div></section>

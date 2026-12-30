@@ -1,6 +1,6 @@
 'use strict';
-const {readData,readScope,fromR11}=require('./read-r11.cjs');
-const {compareOptions,validateOption}=require('./rotations.cjs');
+const {readData,readScope}=require('./read-r11.cjs');
+const {searchScope,prepare,checkSelected,search}=require('./automatic.cjs');
 const {decode,length}=require('./rules.cjs');
 const {checkSwitch}=require('./switch.cjs');
 const {reasons}=require('./preview.cjs');
@@ -42,7 +42,7 @@ const kind=q=>q.kind==='HOURS'?(q.method==='DISTRIBUTE'?'Распределит�
   q.kind==='COMBINED'?'Рейсы и часы':'Только рейсы';
 const color=n=>n===0?'green':'amber';
 const why=e=>msg[e.message]||'Данные не удалось проверить. Выберите другую копию или период.';
-let db,training=true,version=0,loadId=0;
+let db,version=0,loadId=0;
 
 function info(text='') {
   $('notice').textContent=text;
@@ -74,30 +74,28 @@ function selectEmployee() {
   $('year').value=years.at(-1)||'';
   $('period').replaceChildren(...(who.is_quarter?[1,2,3,4].map(q=>new window.Option(q+' квартал',(q-1)*3+1)):[new window.Option('Год',1)]));
   $('period').disabled=!who.is_quarter;
-  $('allow').checked=training;
-  $('low').value=training && who.id===3?4:9;
-  $('high').value=training && who.id===3?8:who.is_quarter?10:11;
-  toggleRange();
 }
+
 function choosePeriod() {
   clear();
+  $('params').open=false;
   $('start').value='';
   $('flightControls').hidden=true;
   $('moveIndividual').checked=false;
   $('newShift').value='auto';
   try {
-    const {e,m}=scope();
-    const year=live?.year ?? $('year').value;
-    const individual=db.employee_flights.some(f=>f.employee_id===e.id&&String(f.date).startsWith(year+'-'));
-    const flights=db.days.some(d=>d.employee_id===e.id && d.date>=m.from && d.date<=m.to && d.plan==='ДП');
-    $('moveLabel').hidden=$('personalTip').hidden=!individual;
-    $('flightControls').hidden=!!e.is_quarter || !(individual||flights);
-    $('start').min=m.from;
-    $('start').max=m.to;
-    const now=new Date(),today=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
-    const pivot=training?(e.id>=5?'2026-07-01':'2026-11-15'):(live?.date||today);
-    $('start').value=pivot<m.from||pivot>m.to?m.from:pivot;
-    calculate();
+    const selected=scope(),bounds=searchScope(db,selected);
+    $('moveLabel').hidden=$('personalTip').hidden=!bounds.personal;
+    $('flightControls').hidden=!!selected.e.is_quarter || !bounds.flights;
+    $('start').min=bounds.exhausted?bounds.to:bounds.from;
+    $('start').max=bounds.to;
+    $('start').disabled=bounds.exhausted;
+    $('allow').checked=!!bounds.range;
+    $('low').value=bounds.range?.min??(bounds.flights?9:4);
+    $('high').value=bounds.range?.max??(selected.e.is_quarter?10:bounds.flights?11:8);
+    $('high').max=$('low').max=selected.e.is_quarter?10:11;
+    toggleRange();
+    calculate(selected);
   } catch(e) { info(why(e)); }
 }
 function selectData(data,demo) {
@@ -107,7 +105,7 @@ function selectData(data,demo) {
   if (!people.length) throw Error('GAPS');
   const samples=['Вахта и рейсы','Проверка РВД','Пятидневка','Личные рейсы и смены',
     'Год · переработка и 4 отпуска','Год · недоработка и 4 отпуска','Смена пункта · Сургут → Тюмень'];
-  db=data; training=demo;
+  db=data;
   $('source').textContent=demo?'Учебные графики':'Локальная копия R11';
   $('reset').hidden=demo;
   $('employee').replaceChildren(...people.map(e=>new window.Option(String(e.tab_no)+' · '+(demo?samples[e.id-1]:e.full_name||'Сотрудник'),String(e.tab_no))));
@@ -120,7 +118,7 @@ function direction(s,q) {
 function showOption(s,q,button) {
   if(!valid()) return;
   if(s.version!==version) {clear();info(msg.STALE);return;}
-  validateOption(s,q);
+  checkSelected(s,q);
   for(const b of $('options').children) {
     b.classList.toggle('active',b===button);
     b.setAttribute('aria-pressed',String(b===button));
@@ -131,7 +129,7 @@ function showOption(s,q,button) {
   $('description').textContent=q.kind==='HOURS'?
     'Даты перелётов и вид графика сохраняются. Меняется только длительность смен.':
     q.toPoint?direction(s,q)+' · '+q.fromPoint+' '+date(q.leave)+' → '+q.toPoint+' '+date(q.join)+
-      '. Далее действует график «'+q.schedule+'». Даты до '+date(s.editFrom)+' остаются без изменений.':
+      '. Далее действует график «'+q.schedule+'». Даты до '+date(q.editFrom)+' остаются без изменений.':
     q.individual?direction(s,q)+
       ' с '+date(q.leave)+' на '+date(q.join)+'. Рейс из графика «'+q.schedule+'», пункт сбора «'+s.route.point+
       '». Остальные рейсы сохраняются. Перенос нужно согласовать.':
@@ -148,7 +146,8 @@ function showOption(s,q,button) {
   const outcome=q.balance===0?' Норма соблюдена.':q.toPoint && Math.abs(q.balance)>Math.abs(q.initial)?
     ' После смены пункта отклонение от нормы увеличится на '+hours(Math.abs(q.balance)-Math.abs(q.initial))+'.':q.balance*q.initial<0?
     ' Баланс переходит через ноль. Проверьте остаток.':' До нормы остаётся '+hours(Math.abs(q.balance))+'.';
-  $('effect').textContent=math+outcome;
+  const agreement=q.kind==='FLIGHTS'?'':' Изменение часов требует согласования техника.';
+  $('effect').textContent=math+outcome+agreement;
   const rows=$('changes');rows.replaceChildren();
   for(const c of q.changes) {
     const t=rows.insertRow();
@@ -201,19 +200,22 @@ function switchPanel(s) {
 $('switchForm').oninput=()=>$('switchResult').replaceChildren();
 $('switchFirst').onchange=()=>{if($('switchFirst').value>$('switchLast').value) $('switchLast').value=$('switchFirst').value};
 function render(s,r) {
-  if(!s.transfer) switchPanel(s);
+  if(!s.transfer && !s.exhausted) switchPanel(s);
   $('output').hidden=false;
-  const origin=s.transfer?'Пункт сбора в карточке — '+s.cardPoint+'. По прежнему графику — '+s.transfer.from+
-    '. Изменения с '+date(s.editFrom):s.schedule||'Текущий график';
-  $('summary').textContent=[origin,s.route?.individual?'Личных рейсов за год — '+s.route.flights.length:'',date(s.from)+' – '+date(s.to),
-    'Перенос '+hours(s.carry),s.fixedBefore?'До '+date(s.fixedBefore)+' сохранены исходные В':''].filter(Boolean).join(' · ');
+  const origin=s.transfer?'Пункт сбора в карточке — '+s.cardPoint+'. По прежнему графику — '+s.transfer.from:s.schedule||'Текущий график';
+  const period=s.exhausted?'Период закрыт или заполнен фактом':
+    (s.automatic?'Автоподбор ':'Поиск с ')+date(s.editFrom)+' – '+date(s.to);
+  $('summary').textContent=[origin,period,s.route?.individual?'Личных рейсов за год — '+s.route.flights.length:'',
+    s.carry?'Перенос '+hours(s.carry):'',s.fixedBefore?'До '+date(s.fixedBefore)+' сохранены исходные В':''].filter(Boolean).join(' · ');
   const best=r.options[0]?.balance ?? r.initial;
   for(const [label,n,sign] of [['Норма',r.norm],['План редакции',r.plan],['Сейчас',r.initial,true],
       [r.options.length?'Лучший остаток':'Без изменений',best,true]]) {
     const el=node('div','','card'+(n===0 && label==='Лучший остаток'?' best':''));
     el.append(node('small',label),node('strong',hours(n,sign),sign?color(n):''));$('stats').append(el);
   }
-  const lines=[];
+  const lines=[s.automatic
+    ?'Поиск начинается с открытой части действующей редакции после последнего факта или закрытого дня. При отсутствии таких записей рассматривается весь период графика.'
+    :'Начало поиска задано в настройках. Для сравнения по всему открытому периоду верните автоподбор.'];
   for(const code of r.local.issues) {
     if (code==='ACTUAL_REVIEW' && s.review?.length) {
       info([$('notice').textContent,explainReview(s.review)].filter(Boolean).join('\n'));
@@ -221,11 +223,11 @@ function render(s,r) {
     }
     const details=r.local.details.filter(p=>p.code===code).map(p=>date(p.first)+(p.last!==p.first?' – '+date(p.last):''));
     const line=(msg[code]||code)+(details.length?' · '+details.slice(0,5).join(', ')+(details.length>5?'…':''):'');
-    if(code==='NO_CAPACITY' && !$('allow').checked) lines.push('Подбор часов отключён. Если правки допустимы, укажите диапазон часов и повторите расчёт.');
+    if(code==='NO_CAPACITY' && !$('allow').checked) lines.push('Подбор часов отключён. В настройках можно сравнить варианты с изменением часов.');
     else if(code==='NO_CAPACITY' || code==='STEP') lines.push(line);
     else info([$('notice').textContent,line].filter(Boolean).join('\n'));
   }
-  if (r.local.issues.includes('COVERAGE') && s.route?.flights[0]?.date>s.editFrom)
+  if (!s.automatic && r.local.issues.includes('COVERAGE') && s.route?.flights[0]?.date>s.editFrom)
     lines.push('Проверьте начало графика. Если до первого рейса стоят только В, укажите дату изменений с '+date(s.route.flights[0].date)+' или позднее.');
   if (r.local.reason) lines.push(msg[r.local.reason]);
   if(r.local.initial && r.local.capacity>0) lines.push('Допустимое изменение часов в исходных сменах до '+hours(r.local.capacity)+'.');
@@ -234,7 +236,9 @@ function render(s,r) {
     lines.push((msg[code]||code)+(d?' · '+date(d):'')+
       (last?' – '+date(last)+' ('+length(d,last)+' дн.)':'')+(count>1?' · вариантов '+count:''));
   for(const [code,n] of Object.entries(r.local.excluded)) lines.push((msg[code]||code)+' · '+n);
-  if (s.transfer) lines.push('Смена пункта задана карточкой. Подбор начинается с первой ДП с указанной даты. Показаны и варианты, которые не улучшают баланс.');
+  if (s.transfer) lines.push(s.automatic?
+    'Проверены возможные даты перехода на пункт из карточки. Каждый вариант сохраняет предыдущие рейсы. Показаны и варианты без улучшения баланса.':
+    'Проверена первая ДП с указанной даты. Показаны и варианты без улучшения баланса.');
   else if (s.route?.individual) lines.push('Проверены даты личных рейсов, пункт сбора и чередование заездов и выездов. Первый рейс закреплён. Остальные можно сравнивать по одному.');
   else if (s.route) lines.push('Допускается один переход на другой график. Для каждого рейса проверяются дата, пункт сбора и направление вахты.');
   lines.push('В и ДП засчитываются в минимум четырёх выходных. Для перехода из дня в ночь нужен В, без ДП. Из ночи в день можно сразу.');
@@ -242,11 +246,13 @@ function render(s,r) {
   $('audit').open=!r.options.length;
   const ul=node('ul','');for(const line of lines)ul.append(node('li',line));$('notes').append(ul);
   if (!r.options.length) {
-    if ($('notice').hidden && s.transfer) {
+    if ($('notice').hidden && s.exhausted) {
+      info('В этом периоде не осталось дат для подбора после последнего факта или закрытого дня.');
+    } else if ($('notice').hidden && s.transfer) {
       const reason=Object.keys(r.rejected)[0];
       info('Переход на пункт «'+s.cardPoint+'» не подобран. '+(msg[reason]||'Проверьте ограничения ниже.'));
     } else if ($('notice').hidden) info(!r.initial?'Баланс уже равен нулю. Изменения не нужны.':
-      'В заданных пределах улучшить баланс не удалось. '+(r.rejected.PERSONAL_FIXED?msg.PERSONAL_FIXED:lines[0]||'Проверьте рейсы и диапазон часов.'));
+      'В заданных пределах улучшить баланс не удалось. '+(r.rejected.PERSONAL_FIXED?'Личные рейсы закреплены. В настройках можно сравнить перенос одного рейса.':lines[1]||'Проверьте рейсы и диапазон часов.'));
     return;
   }
   $('results').hidden=false;$('count').textContent=String(r.options.length);
@@ -257,28 +263,38 @@ function render(s,r) {
     b.append(row,node('small',transfer+q.changes.length+' '+word(q.changes.length)));
     b.onclick=()=>showOption(s,q,b);$('options').append(b);
   }
-  showOption(s,r.options[0],$('options').firstChild);
+  const more=$('more'),options=$('options');
+  more.hidden=r.options.length<=5;
+  const expand=all=>{
+    for(const [i,b] of Array.from(options.children).entries()) b.hidden=!all&&i>=5;
+    more.textContent=all?'Свернуть список':'Все варианты ('+r.options.length+')';
+    more.setAttribute('aria-expanded',String(all));
+    if(!all && options.querySelector('.active[hidden]')) options.firstChild.click();
+    options.scrollTop=0;
+  };
+  more.onclick=()=>expand(more.getAttribute('aria-expanded')!=='true');
+  expand(false);
+  showOption(s,r.options[0],options.firstChild);
 }
 
-function calculate() {
+function calculate(selected) {
   if(!valid()) return;
   clear();
-  let selected;
   try {
     const range=$('allow').checked?{min:+$('low').value,max:+$('high').value}:null;
-    selected=scope();
-    const s=fromR11(db,selected,{version,range,editFrom:$('start').value,
+    selected=selected||scope();
+    const s=prepare(db,selected,{version,range,editFrom:$('start').value,
       moveIndividual:$('moveIndividual').checked,newShift:$('newShift').value});
-    render(s,compareOptions(s));
+    render(s,search(s));
   } catch(e) { clear();info([explainReview(selected?.review),why(e)].filter(Boolean).join('\n')); }
 }
 $('settings').onsubmit=e=>{e.preventDefault();calculate()};
-for(const id of ['start','allow','low','high','moveIndividual','newShift']) $(id).oninput=()=>{clear();toggleRange();info('Условия изменены. Нажмите «Рассчитать варианты».')};
+$('autoReset').onclick=()=>{if(valid()) choosePeriod()};
+for(const id of ['start','allow','low','high','moveIndividual','newShift']) $(id).oninput=()=>{
+  clear();toggleRange();info('Условия изменены. Нажмите «Пересчитать» или верните автоподбор.');
+};
 if(live) {
-  db=live.data;training=false;
-  $('allow').checked=false;
-  $('high').value=live.quarter?10:11;
-  toggleRange();
+  db=live.data;
   choosePeriod();
   return;
 }

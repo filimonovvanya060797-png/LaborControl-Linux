@@ -2,7 +2,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {formulas}=require('./source.cjs');
-const files=['rules','verify','engine','snapshot','read-r11','rotations','switch','demo','preview','ui'];
+const files=['rules','verify','engine','snapshot','read-r11','rotations','automatic','switch','demo','preview','ui'];
 const read=f=>fs.readFileSync(path.resolve(__dirname,f),'utf8');
 
 function bundle(names) {

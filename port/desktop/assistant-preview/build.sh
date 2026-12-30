@@ -6,11 +6,11 @@ dist=${1:?Specify the output directory of port/desktop/build.sh}
 out=${2:?Specify a directory for the new archive}
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
-archive="$out/LaborControl-AG24.1-Assistant-2.2-Linux-amd64.tar.gz"
+archive="$out/LaborControl-AG24.1-Assistant-2.3-Linux-amd64.tar.gz"
 if [[ -e "$archive" ]]; then echo "Archive exists" >&2; exit 1; fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-name=LaborControl-Assistant-2.2
+name=LaborControl-Assistant-2.3
 app="$work/$name"
 mkdir -p "$app/.runtime"
 install -m755 "$src/start.sh" "$app"

@@ -39,21 +39,27 @@ def exercise():
       };
       const close=()=>{el('close').click(); check(!root(),'modal remained open')};
       const verifyAll=()=>{
+        if(!el('more').hidden && el('more').getAttribute('aria-expanded')==='false') el('more').click();
         for(const b of Array.from(el('options').children)) {
           b.click();
           check(b.getAttribute('aria-pressed')==='true','selection');
           check(el('changes').rows.length>0,'empty changes');
           for(const tr of el('changes').rows)
-            check(tr.cells[0].textContent.split('.').reverse().join('-')>=el('start').value,'past');
+            check(tr.cells[0].textContent.split('.').reverse().join('-')>=(el('start').value||el('start').min),'past');
         }
       };
       select('Т-007','2026-07-01');
       check(root()&&el('person').textContent.includes('Т-007'),'employee');
       check(el('summary').textContent.includes('Тюмень')&&el('summary').textContent.includes('Сургут'),'point');
-      check(count()===6 && !el('allow').checked && best()==='+10,6 ч','flight results');
+      check(count()===74 && el('allow').checked && best()==='0 ч','automatic handovers');
+      check(!el('start').value && !el('params').open,'manual date required');
+      check(el('options').querySelectorAll('button:not([hidden])').length===5,'shortlist');
       check(!el('file')&&!el('employee')&&!el('open'),'offline controls');
       verifyAll();
-      el('allow').click();check(el('output').hidden,'stale hours');run();
+      el('params').open=true;
+      edit('01072026');el('allow').click();check(el('output').hidden,'stale hours');run();
+      check(count()===6 && best()==='+10,6 ч','flight results');
+      el('allow').click();run();
       check(count()===12 && best()==='0 ч','combined');verifyAll();
       edit('17');check(el('results').hidden,'stale date');edit('17072026');run();
       check(el('start').value==='2026-07-17' && el('description').textContent.includes('13.08.2026'),'pivot');
@@ -68,23 +74,30 @@ def exercise():
       close();
       select('Т-004','2026-11-15');
       check(!count() && !el('moveIndividual').checked,'personal default');
-      el('moveIndividual').click();run();check(count()===2,'personal move');verifyAll();
+      el('params').open=true;el('moveIndividual').click();run();check(count()===3,'personal move');verifyAll();
       el('switchFirst').value=el('switchLast').value='2026-11-16';el('switchMode').value='1';
       el('switchForm').querySelector('button[type=submit]').click();
       check(el('switchResult').classList.contains('warn'),'shift rule');
       close();
       select('Т-003','2026-12-01');
-      el('allow').click();el('low').value='4';el('high').value='8';run();
+      check(!el('params').open && !el('start').value,'five-day default');
       check(best()==='0 ч' && el('changes').rows.length===2,'five day '+best()+' '+count());
       close();
-      for(const [id,n,nWithHours] of [[5,22,44],[6,28,31]]) {
+      for(const [id,n,nWithHours] of [[5,22,45],[6,28,31]]) {
         select('Т-00'+id,'2026-07-01');
-        check(count()===n,'vacations');el('allow').click();run();
         check(count()===nWithHours && best()==='0 ч','vacations with hours');
+        el('params').open=true;el('allow').click();run();check(count()===n,'vacations');
         close();
       }
-      select('Т-001','2026-11-15');
+      select('Т-001','2026-07-01');
+      check(count()===3 && !el('start').value && best()==='0 ч','outside cursor');
+      const choices=el('options').textContent;
+      close();
+      select('Т-001','2026-12-31');
+      check(choices===el('options').textContent,'cursor changed automatic results');
+      el('params').open=true;el('allow').click();run();
       check(count()===2 && best()==='-1 ч','rotation');
+      el('autoReset').click();check(choices===el('options').textContent,'restore');
       agSetTab('Т-002');check(!root(),'employee switch');
       check(JSON.stringify(state.data)===before,'controller data mutated');
       return 'OK';

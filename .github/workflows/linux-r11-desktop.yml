@@ -74,7 +74,7 @@ jobs:
       - name: Build isolated Linux desktop distribution
         shell: bash
         run: bash port/desktop/build.sh "$RUNNER_TEMP/laborcontrol-r11-desktop"
-      - name: Check Assistant 2.2 preview in WebKitGTK
+      - name: Check Assistant 2.3 automatic preview in WebKitGTK
         shell: bash
         env:
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: '1'

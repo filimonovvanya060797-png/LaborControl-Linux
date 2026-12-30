@@ -230,9 +230,12 @@ function compareOptions(s) {
     }
   }
   if(s.transfer && !result.examined) reject('POINT_FLIGHTS');
-  result.options.sort((a,b)=>Math.abs(a.balance)-Math.abs(b.balance) ||
-    a.changes.length-b.changes.length || a.flights-b.flights ||
-    (a.join||'').localeCompare(b.join||''));
+  result.options.sort(rankOptions);
   return result;
 }
-module.exports={compareOptions,validateOption};
+function rankOptions(a,b) {
+  return Math.abs(a.balance)-Math.abs(b.balance) ||
+    a.changes.length-b.changes.length || a.flights-b.flights ||
+    (a.join||'').localeCompare(b.join||'');
+}
+module.exports={compareOptions,validateOption,rankOptions};
