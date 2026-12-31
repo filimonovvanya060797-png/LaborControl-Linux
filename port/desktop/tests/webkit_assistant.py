@@ -13,12 +13,12 @@ from pathlib import Path
 from webkit_vacation import Screen, ORIGIN
 
 ROOT = Path(__file__).resolve().parents[3]
-FIXTURE = ROOT / "prototype/assistant-v2/training.cjs"
+FIXTURE = ROOT / "port/desktop/assistant-preview/print-training.cjs"
 
 
 def exercise():
     page = Screen()
-    page.wait("typeof state!=='undefined' && state?.data?.employees?.length===7")
+    page.wait("typeof state!=='undefined' && state?.data?.employees?.length===11")
     result = page.evaluate(r"""
     (()=>{
       const before=JSON.stringify(state.data);
@@ -99,6 +99,28 @@ def exercise():
       check(count()===2 && best()==='-1 ч','rotation');
       el('autoReset').click();check(choices===el('options').textContent,'restore');
       agSetTab('Т-002');check(!root(),'employee switch');
+      agSetTab('Т-008');
+      const byId=id=>document.getElementById(id);
+      byId('agPrintGraph').click();
+      byId('paperAll').click();
+      const pages=()=>Array.from(document.querySelectorAll('#agPaper .sheet svg'),x=>x.textContent);
+      const print=pages();
+      check(print.length===4,'batch size');
+      check(print[0].includes('УТВЕРЖДАЮ') && print[0].includes('ГРАФИК №37-16-02'),'first sheet');
+      check(!print[1].includes('УТВЕРЖДАЮ') && print[1].includes('График №37-16-02 от 31.10.2025'),'continuation');
+      check(print[2].includes('УТВЕРЖДАЮ') && print[2].includes('24.04.2026 — 23.07.2026'),'trial period');
+      check(print[3].includes('к графику №37-16-02 от 31.10.2025') && print[3].includes('действует с 01.09.2026'),'amendment');
+      byId('paperExtra').click();
+      check(pages()[0].includes('Часыотпуска'),'vacation columns');
+      byId('paperOne').click();
+      check(pages().length===1,'single sheet');
+      byId('paperContinue').click();
+      check(!pages()[0].includes('УТВЕРЖДАЮ'),'individual continuation');
+      byId('paperClose').click();
+      agSetTab('Т-010');
+      byId('agPrintGraph').click();
+      check(byId('paperContinue').disabled && pages()[0].includes('УТВЕРЖДАЮ'),'forced trial header');
+      byId('paperClose').click();
       check(JSON.stringify(state.data)===before,'controller data mutated');
       return 'OK';
     })()
@@ -136,7 +158,7 @@ def main():
                 server.terminate()
         if db.read_bytes() != original:
             raise RuntimeError("Preview changed the database")
-        print("WebKitGTK: seven employee previews, state and saved file unchanged")
+        print("WebKitGTK: seven assistant previews, four print forms, state and file unchanged")
 
 
 if __name__ == "__main__":

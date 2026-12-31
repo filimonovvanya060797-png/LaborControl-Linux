@@ -24,6 +24,8 @@ func (h *controller) r11CoreAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/state":
 		h.r11CoreState(w, r)
+	case "/api/autograf/print-settings":
+		h.r11GraphPrintSave(w, r)
 	case "/api/autograf/commit":
 		h.r11AGCommit(w, r)
 	case "/api/autograf/version/view":
@@ -138,6 +140,7 @@ func (h *controller) serveFullR11UI(w http.ResponseWriter, r *http.Request) {
 	page = bytes.ReplaceAll(page, []byte("техника по труду · Табель R6"), []byte("техника по труду · Linux R11"))
 	page = bytes.ReplaceAll(page, []byte(`<div id="page"></div>`), []byte(r11WindowsImportPanel+`<div id="page"></div>`))
 	page = bytes.Replace(page, []byte("/*R11_ASSISTANT_V2*/"), r11AssistantV2, 1)
+	page = bytes.Replace(page, []byte("/*R11_GRAPH_PRINT*/"), r11GraphPrint, 1)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(page)
