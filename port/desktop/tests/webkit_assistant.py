@@ -110,7 +110,7 @@ def exercise():
       check(!print[1].includes('УТВЕРЖДАЮ') && print[1].includes('График №37-16-02 от 31.10.2025'),'continuation');
       check(print[2].includes('УТВЕРЖДАЮ') && print[2].includes('24.04.2026 — 23.07.2026'),'trial period');
       check(print[3].includes('к графику №37-16-02 от 31.10.2025') && print[3].includes('действует с 01.09.2026'),'amendment');
-      function checkPlanOnly(){
+      function checkPlanOnly(q=4){
         document.querySelectorAll('#agPaper .sheet svg').forEach((svg,i)=>{
           check(svg.getAttribute('fill')==='#000','ink');
           check(svg.querySelectorAll('rect').length===1 && svg.querySelector('rect').getAttribute('fill')==='#fff','white paper');
@@ -122,10 +122,23 @@ def exercise():
             if(y<body||x<405||x>=1366)continue;
             rows.set(y,(rows.get(y)||0)+1);
           }
-          check(rows.size===[12,12,4,4][i] && [...rows.values()].every(n=>n===31),'unexpected second line of hours');
+          check(rows.size===[q*3,q*3,4,4][i] && [...rows.values()].every(n=>n===31),'unexpected second line of hours');
         });
       }
       checkPlanOnly();
+      const picker=byId('paperQuarter');
+      check(picker.value==='4','December must select Q4');
+      for(const q of [1,2,3,4]){
+        picker.value=String(q);
+        picker.dispatchEvent(new Event('change'));
+        checkPlanOnly(q);
+        const batch=pages();
+        const end=['31.03','30.06','30.09','31.12'][q-1]+'.2026';
+        check(batch[0].includes(end)&&batch[1].includes(end),'wrong print period '+q);
+        check(!batch[0].includes('1/11')&&!batch[0].includes('2/11'),'number on day-only schedule');
+        check(batch[1].includes('1/11')===(q>=3)&&batch[1].includes('2/11')===(q>=3),'July night '+q);
+        check(batch[2]===print[2]&&batch[3]===print[3],'annual schedule clipped');
+      }
       byId('paperExtra').click();
       checkPlanOnly();
       check(pages()[0].includes('Часыотпуска'),'vacation columns');

@@ -16,6 +16,8 @@ function clonePlan(from,number,full_name,extra={}){
 }
 clonePlan(5,8,'Учебная Мария Сергеевна',{is_quarter:true});
 clonePlan(6,9,'Тестов Максим Павлович',{is_quarter:true});
+// A single planned night after arrival, visible for the first time in Q3.
+db.days.find(d=>d.employee_id===9&&d.date==='2026-07-17').plan='2/11';
 const trial=clonePlan(6,10,'Примеров Пётр Иванович',{hire_date:'2026-04-24',probation:true,probation_end:'2026-07-23'});
 const amended=clonePlan(6,11,'Образцов Андрей Иванович');
 function revision(e,number,effective_date,extra){

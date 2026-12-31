@@ -20,7 +20,7 @@ const hourString = n => {
   const [a,b='0']=fmt(n).split(',');
   return a+','+b;
 };
-function graphData(live=agEmployee(),snap=graphRevisionPreviewData){
+function graphData(live=agEmployee(),snap=graphRevisionPreviewData,through=4){
   const year=+agYear;
   if(!live || (snap && snap.employee_id!==live.id)) throw Error('Сначала откройте график сотрудника.');
   const emp=snap?.employee_snapshot||live, rev=snap||officialActiveRevision(live);
@@ -28,6 +28,11 @@ function graphData(live=agEmployee(),snap=graphRevisionPreviewData){
   if(!bounds.valid) throw Error('У выбранной редакции нет периода в этом году.');
   const number=+revisionDisplayNumber(rev,live)||1;
   const changed=number>1;
+  if(emp.is_quarter){
+    const m=3*through, cutoff=iso(year,m,daysInMonth(year,m));
+    if(cutoff<bounds.start)return null;
+    if(cutoff<bounds.end)bounds.end=cutoff;
+  }
   const origin=officialRevisionList(live)[0];
   const first=origin?.employee_snapshot||emp;
   const original=graphPeriod(first,year);
@@ -48,7 +53,7 @@ function graphData(live=agEmployee(),snap=graphRevisionPreviewData){
     if(snap && !rev.control_date) carry=agNetHours(days,leave,acc.start,cAdd(bounds.start,-1));
     else carry=revisionCarryInfo(rev,live,acc).hours;
   }
-  const rows=[];
+  const rows=[], shifts=[];
   let total=carry, vacation=0, reduction=0, unknown=0, missing=0, missingOT=false;
   for(let m=month;m<=+bounds.end.slice(5,7);m++){
     if(m!==month && emp.is_quarter && m%3===1) total=0;
@@ -71,7 +76,14 @@ function graphData(live=agEmployee(),snap=graphRevisionPreviewData){
         continue;
       }
       if(!code && !hours){missing++;row.days.push('');continue}
-      row.days.push((code||fmt(hours)).replace('.',','));
+      const label=(code||fmt(hours)).replace('.',',');
+      row.days.push(label);
+      const match=/^(?:([12])\/)?(\d+(?:,\d+)?)$/.exec(label);
+      if(match && Number(match[2].replace(',','.'))>0){
+        // rec.shift belongs to the timesheet. Only the planned code sets night work here.
+        const night=match[1]==='2';
+        shifts.push({row,index:d-1,night,hours:match[2]});
+      }
       if(code==='ДП'||code==='В'){
         row.off++;
       }else if(hours>0){
@@ -83,6 +95,10 @@ function graphData(live=agEmployee(),snap=graphRevisionPreviewData){
     row.total=total;
     rows.push(row);
   }
+  // Only visible shifts count. A future night or one hidden by leave never
+  // changes the notation of an earlier printout. Stored plans stay intact.
+  const numbered=shifts.some(s=>s.night);
+  for(const s of shifts)s.row.days[s.index]=(numbered?(s.night?'2/':'1/'):'')+s.hours;
   return {year,emp,rev,changed,number,bounds,original,rows,carry,vacation,reduction,missingOT,unknown,missing,
           archived:!!snap};
 }
@@ -159,7 +175,7 @@ function pageSVG(g,shared,base,change,full,ordinal,extra){
   center(0,275,W,changed?'К графику, утверждённому на '+period(g.original)+'     ·     Период изменения '+period(g.bounds):'на '+period(g.bounds),15,true);
   center(0,289,W,'(период)',12);
   }else{
-    const reference='График '+original+' рабочего времени (сменности) работников '+unitGen+' '+shared.short+' на '+period(g.original)+' год';
+    const reference='График '+original+' рабочего времени (сменности) работников '+unitGen+' '+shared.short+' на '+period(changed?g.original:g.bounds)+' год';
     text(W-4,20,reference,15,'end',W-8,true);
     if(changed)text(W-4,43,'Изменение '+docNumber(change.number)+(change.date?' от '+docDate(change.date):'')+' с '+formatDate(rev.effective_date)+'     ·     '+period(g.bounds),15,'end',W-8,true);
   }
@@ -316,6 +332,9 @@ const css=`
 #agPaper input:not([type=checkbox]){font-size:14px;width:100%;margin-top:4px;background:white;color:#17233b;padding:8px 10px;height:38px}
 #agPaper input[type=checkbox]{vertical-align:middle;width:17px;height:17px;accent-color:#2656cf}
 #agPaper .bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:12px}
+#agPaper #quarterBar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;width:96%;max-width:1450px;margin:12px auto;padding:10px 16px;background:#fff;border-radius:10px}
+#agPaper #quarterBar label{font-weight:700;color:#214790;font-size:14px}
+#agPaper #paperQuarter{width:auto;min-width:235px;padding:8px 12px;background:white;color:#17233b;font-size:14px}
 #agPaper .bar button.soft{background:#ebf0fb}
 #agPaper .hint{color:#51667c;font-size:13px;margin:8px 0}
 #agPaper .paperNote{background:#fff5d8;color:#764d10}
@@ -394,7 +413,13 @@ function open(sharedOnly=false){
     '<button id="paperSave" class="'+(g?'soft':'primary')+'" disabled>Сохранить реквизиты</button>'+
     (g?'<button id="paperPDF">Сохранить PDF</button><button class="primary" id="paperPrint">Печать</button>':'')+
     '<button id="paperClose">Закрыть</button></header><div class="controls"><form id="paperFields">'+fields(g)+'</form>'+
-    (g?'<details id="paperList"><summary id="paperCount">Состав печати</summary>'+
+    (g?'<div id="quarterBar" hidden><label for="paperQuarter">Печать для квартальщиков</label>'+
+       '<select id="paperQuarter"><option value="1">I квартал · январь — март</option>'+
+       '<option value="2">I–II кварталы · январь — июнь</option>'+
+       '<option value="3">I–III кварталы · январь — сентябрь</option>'+
+       '<option value="4">I–IV кварталы · январь — декабрь</option></select>'+
+       '<span class="hint">У сотрудников с годовым учётом период не меняется.</span></div>'+
+       '<details id="paperList"><summary id="paperCount">Состав печати</summary>'+
       (batch?'<div class="bar"><button type="button" class="soft" id="paperAll">Выбрать всех</button>'+
        '<button type="button" class="soft" id="paperOne">Только текущий</button></div>'+
        '<p class="hint">Сначала открытый сотрудник, затем отмеченные сотрудники той же орг. единицы по порядку списка. Печатаются действующие графики за '+g.year+' год. Другой документ, испытательный срок и график с середины года начинаются с полной шапки.</p>'+
@@ -415,7 +440,8 @@ function open(sharedOnly=false){
   function status(s,ok=false){note.textContent=s;note.hidden=!s;note.dataset.ok=ok?'yes':'no'}
   function lock(on){
     busy=on;
-    host.querySelectorAll('input,button').forEach(el=>{el.disabled=on||Number(el.dataset.person)===g?.emp.id||(el.id==='paperContinue'&&!annual(g))});
+    host.querySelectorAll('input,button,select').forEach(el=>{el.disabled=on||Number(el.dataset.person)===g?.emp.id||(el.id==='paperContinue'&&!annual(g))});
+    if(g&&!pages.length)$('#paperPrint').disabled=$('#paperPDF').disabled=true;
     save.disabled=busy||!dirty;
   }
   function initial(){
@@ -432,11 +458,20 @@ function open(sharedOnly=false){
   function renderPages(){
     if(!g){status(dirty?'Изменения ещё не сохранены.':'');return}
     const sh=shared(), current=docs(), selected=chosen();
-    const graphs=[g];
-    for(const e of roster){
-      if(!selected.includes(e.id))continue;
-      if(!cache.has(e.id))cache.set(e.id,graphData(e,null));
-      graphs.push(cache.get(e.id));
+    const graphs=[],outside=[],q=+$('#paperQuarter').value;
+    const others=roster.filter(e=>selected.includes(e.id));
+    $('#quarterBar').hidden=!g.emp.is_quarter&&!others.some(e=>e.is_quarter);
+    for(const e of [g.emp,...others]){
+      const first=e.id===g.emp.id;
+      const through=e.is_quarter?q:4;
+      const key=e.id+'/'+through;
+      if(!cache.has(key)){
+        const data=first&&through===4 ? g : graphData(first?agEmployee():e,first?graphRevisionPreviewData:null,through);
+        cache.set(key,data);
+      }
+      const item=cache.get(key);
+      if(item)graphs.push(item);
+      else outside.push(e.tab_no);
     }
     const unit=groupKey(g,sh).slice(5);
     $('#agUnitHint').textContent='Общие для '+g.year+' года · '+(unit||'сотрудники без орг. единицы')+'.';
@@ -453,7 +488,7 @@ function open(sharedOnly=false){
     const chunks=[];
     let last='';
     pages=graphs.map((item,i)=>{
-      const rec=i?records(item,sh,settings):current;
+      const rec=item.emp.id===g.emp.id?current:records(item,sh,settings);
       const base={...current.group,...rec.personal};
       const key=JSON.stringify([unit,base.number,base.date,item.bounds.start,item.bounds.end]);
       const full=!annual(item)||(i===0?!$('#paperContinue').checked:!annual(graphs[i-1])||key!==last);
@@ -471,6 +506,8 @@ function open(sharedOnly=false){
     sheets.innerHTML=chunks.join('');
     $('#paperCount').textContent='Состав печати · листов '+pages.length+' · А4, альбомная ориентация';
     const warnings=[];
+    if(outside.length)warnings.push('График начинается после выбранного квартала. Не включены в печать таб. № '+outside.join(', ')+'. Выберите более поздний квартал.');
+    $('#paperPrint').disabled=$('#paperPDF').disabled=!pages.length;
     if(!sh.approver||!sh.role)warnings.push('Укажите утверждающего в общих реквизитах.');
     if(!unit)warnings.push('Не указана организационная единица.');
     if(blank)warnings.push('Заполните номер и дату графика. Для изменения нужен свой номер.');
@@ -501,6 +538,11 @@ function open(sharedOnly=false){
   }
   const previous=document.body.style.overflow;
   const inert=Array.from(document.body.children).filter(e=>!e.hasAttribute('inert')&&!['SCRIPT','STYLE'].includes(e.tagName));
+  if(g){
+    const picker=$('#paperQuarter');
+    picker.value=String(Math.max(1,Math.min(4,Math.ceil(+agMonth/3)||4)));
+    picker.onchange=refresh;
+  }
   initial();
   renderPages();
   for(const el of inert)el.setAttribute('inert','');
