@@ -54,36 +54,29 @@ function graphData(live=agEmployee(),snap=graphRevisionPreviewData){
     if(m!==month && emp.is_quarter && m%3===1) total=0;
     const row={name:monthNames[m-1],month:m,work:0,hours:0,off:0,days:[],vac:0,reduction:0,missingOT:false};
     for(let d=1;d<=31;d++){
-      const date=iso(year,m,d), cell={label:'',bg:'',hours:''};
-      row.days.push(cell);
-      if(d>daysInMonth(year,m)){cell.label='х';cell.bg='#b7bbc0';continue}
-      if(date<bounds.start||date>bounds.end){cell.label='–';continue}
+      // One planned code per date. Per-day hours never get a second print row.
+      const date=iso(year,m,d);
+      if(d>daysInMonth(year,m)){row.days.push('х');continue}
+      if(date<bounds.start||date>bounds.end){row.days.push('–');continue}
       const rec=dm.get(date), cal=calendar.get(date);
       const code=String(rec?.plan||'').trim().toUpperCase();
       const hours=Number(rec?.plan_hours??rec?.hours)||0;
-      const off=cal?.day_type==='OFF'||cal?.day_type==='HOLIDAY';
       if(!cal) unknown++;
       if(agOnLeave(leave,date) || code==='ОТ'){
-        cell.label='ОТ';cell.bg='#c2e7ee';
+        row.days.push('ОТ');
         if(cal?.day_type!=='HOLIDAY'){vacation++;row.vac++}
         if(!cal){missingOT=true;row.missingOT=true}
         const n=employeeNormHour(emp,cal);
         reduction+=n;row.reduction+=n;
-        if(n) cell.hours=fmt(n);
         continue;
       }
-      if(!code && !hours){missing++;continue}
-      cell.label=(code||fmt(hours)).replace('.',',');
+      if(!code && !hours){missing++;row.days.push('');continue}
+      row.days.push((code||fmt(hours)).replace('.',','));
       if(code==='ДП'||code==='В'){
         row.off++;
-        cell.bg=code==='ДП'?'#f17af2':off?'#b3a36b':'';
       }else if(hours>0){
         row.work++;
         row.hours+=hours;
-        cell.hours=fmt(hours);
-        if(/^2\//.test(code))cell.bg='#71b9c5';
-        else if(/^1\//.test(code))cell.bg='#ffeadc';
-        else if(off)cell.bg='#d6eff9';
       }
     }
     total=roundedBalance(total+row.hours);
@@ -94,8 +87,7 @@ function graphData(live=agEmployee(),snap=graphRevisionPreviewData){
           archived:!!snap};
 }
 
-// All coordinates, including the small row above each month, are in a
-// single page coordinate system. Preview, native print and PDF share it.
+// Preview, native print and PDF share one black-on-white document.
 const W=1680,H=1140;
 function pageSVG(g,shared,base,change,full,ordinal,extra){
   const {emp,year,rows,changed,rev}=g;
@@ -103,7 +95,7 @@ function pageSVG(g,shared,base,change,full,ordinal,extra){
   const unitGen=unit.replace(/^автоколонна(?=\s|№|$)/i,'автоколонны');
   const original=docNumber(base.number)+' от '+docDate(base.date);
   const name=shortName(emp.full_name);
-  const svg=['<svg xmlns="http://www.w3.org/2000/svg" width="'+(extra?1820:W)+'" height="'+H+'" viewBox="0 0 '+(extra?1820:W)+' '+H+'" font-family="Arial, Liberation Sans, sans-serif" fill="#101820" role="img" aria-label="График рабочего времени">'];
+  const svg=['<svg xmlns="http://www.w3.org/2000/svg" width="'+(extra?1820:W)+'" height="'+H+'" viewBox="0 0 '+(extra?1820:W)+' '+H+'" font-family="Arial, Liberation Sans, sans-serif" fill="#000" role="img" aria-label="График рабочего времени">'];
   const ctx=document.createElement('canvas').getContext('2d'), widths=new Map();
   const measure=(s,size,bold=false)=>{
     const key=size+'/'+bold+'/'+s;
@@ -113,14 +105,14 @@ function pageSVG(g,shared,base,change,full,ordinal,extra){
     }
     return widths.get(key);
   };
-  function text(x,y,s,size=14,align='start',max=0,bold=false,color=''){
+  function text(x,y,s,size=14,align='start',max=0,bold=false){
     if(s===''||s==null)return;
     const width=max ? measure(String(s),size,bold) : 0;
     const fit=width>max?' textLength="'+max+'" lengthAdjust="spacingAndGlyphs"':'';
     svg.push('<text x="'+x+'" y="'+y+'" text-anchor="'+align+'" font-size="'+size+'"'+fit+
-             (bold?' font-weight="bold"':'')+(color?' fill="'+color+'"':'')+'>'+esc(s)+'</text>');
+             (bold?' font-weight="bold"':'')+'>'+esc(s)+'</text>');
   }
-  const center=(x,y,w,s,size=14,bold=false,color='')=>text(x+w/2,y,s,size,'middle',w-6,bold,color);
+  const center=(x,y,w,s,size=14,bold=false)=>text(x+w/2,y,s,size,'middle',w-6,bold);
   function wrap(x,y,w,s,size,n,align='start',bold=false){
     const lines=[''];
     for(const t of String(s||'').split(/\s+/)){
@@ -131,10 +123,9 @@ function pageSVG(g,shared,base,change,full,ordinal,extra){
     lines.forEach((t,i)=>text(x,y+i*(size+2),t,size,align,w,bold));
   }
   function line(x,y,x1,y1=y,stroke=1){
-    svg.push('<path d="M'+x+' '+y+' L'+x1+' '+y1+'" fill="none" stroke="#171b20" stroke-width="'+stroke+'"/>');
+    svg.push('<path d="M'+x+' '+y+' L'+x1+' '+y1+'" fill="none" stroke="#000" stroke-width="'+stroke+'"/>');
   }
-  function rect(x,y,w,h,c){svg.push('<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="'+c+'"/>')}
-  rect(0,0,extra?1820:W,H,'#fff');
+  svg.push('<rect width="100%" height="100%" fill="#fff"/>');
   if(full){
   text(4,17,shared.company,16,'start',870,true);
   text(4,36,shared.division,16,'start',870,true);
@@ -206,25 +197,21 @@ function pageSVG(g,shared,base,change,full,ordinal,extra){
   });
   if(extra){heading(10,['Дни','отпуска']);heading(11,['Часы','отпуска'])}
   rows.forEach((r,i)=>{
-    const y=body+i*rowHeight, baseY=y+16+(rowHeight-16)/2+5;
-    if(emp.is_quarter&&r.month%3===0)rect(X[7],y,X[8]-X[7],rowHeight,'#fff171');
-    text(X[1]+4,y+13,r.name,13,'start',107,true);
-    text(X[1]+4,baseY,name,14,'start',106);
+    const y=body+i*rowHeight, baseY=y+rowHeight/2+5;
+    text(X[1]+4,baseY-10,r.name,13,'start',107,true);
+    text(X[1]+4,baseY+10,name,14,'start',106);
     const job=emp.position||'';
     wrap(X[2]+4,baseY-(measure(job,13)>179?8:0),179,job,13,2);
     col(3,baseY,emp.tab_no);
-    r.days.forEach((cell,d)=>{
+    r.days.forEach((label,d)=>{
       const x=X[4]+31*d;
-      if(cell.bg)rect(x,y+16,31,rowHeight-16,cell.bg);
-      if(cell.hours)center(x,y+13,31,cell.hours,12,false,'#176294');
-      center(x,baseY,31,cell.label,cell.label.length>3?12:14);
+      center(x,baseY,31,label,label.length>3?12:14);
     });
     [r.work,hourString(r.hours),hourString(r.total),r.off].forEach((v,j)=>col(j+5,baseY,v,14));
     if(extra){
       col(10,baseY,r.missingOT?'—':r.vac,14);
       col(11,baseY,r.missingOT?'—':hourString(r.reduction),14);
     }
-    line(X[1],y+16,X[5],y+16,0.8);
     line(X[1],y+rowHeight,bottom,y+rowHeight,1.35);
   });
   for(const y of [top,mid,body,end])line(1,y,bottom,y,1.5);
@@ -242,9 +229,9 @@ function pageSVG(g,shared,base,change,full,ordinal,extra){
   return svg.join('');
 }
 
-// The desktop shell also supports "Save file". Use the same page, rasterised
-// locally at ~310 dpi, so a PDF works without a printer driver or web fonts.
-async function jpegPage(svg){
+// A one-bit DeviceGray image uses black ink only. Convert in strips to
+// avoid a second full-page RGBA buffer. PDF rows are byte-aligned.
+async function monoPage(svg){
   const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}));
   try {
     const img=new Image();
@@ -254,12 +241,26 @@ async function jpegPage(svg){
       img.src=url;
     });
     const canvas=document.createElement('canvas');
-    const w=canvas.width=img.naturalWidth*2,h=canvas.height=img.naturalHeight*2;
-    canvas.getContext('2d').drawImage(img,0,0,w,h);
-    const bytes=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.97));
+    const w=canvas.width=img.naturalWidth*3,h=canvas.height=img.naturalHeight*3;
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(img,0,0,w,h);
+    const stride=Math.ceil(w/8), pixels=new Uint8Array(stride*h);
+    for(let y=0;y<h;y+=64){
+      const lines=Math.min(64,h-y), strip=ctx.getImageData(0,y,w,lines).data;
+      for(let i=0,k=0;i<lines;i++){
+        const offset=(y+i)*stride;
+        for(let x=0;x<w;x++,k+=4){
+          if(strip[k]>=128)pixels[offset+(x>>3)]|=128>>(x&7);
+        }
+      }
+    }
     canvas.width=canvas.height=1;
-    if(!bytes||bytes.type!=='image/jpeg')throw Error('Нет поддержки JPEG. Используйте «Печать».');
-    return {w,h,bytes};
+    const raw=new Blob([pixels]);
+    if(typeof CompressionStream==='function' && typeof raw.stream==='function'){
+      const stream=raw.stream().pipeThrough(new CompressionStream('deflate'));
+      return {w,h,bytes:await new Response(stream).blob(),filter:' /Filter /FlateDecode'};
+    }
+    return {w,h,bytes:raw,filter:''};
   }finally{URL.revokeObjectURL(url)}
 }
 async function savePDF(pages,title,progress){
@@ -280,11 +281,11 @@ async function savePDF(pages,title,progress){
   obj(2,'/Type /Pages /Count '+pages.length+' /Kids ['+pages.map((_,i)=>(3+3*i)+' 0 R').join(' ')+']');
   for(let i=0;i<pages.length;i++){
     progress('Подготовка PDF · '+(i+1)+' из '+pages.length);
-    const {w,h,bytes}=await jpegPage(pages[i].svg);
+    const {w,h,bytes,filter}=await monoPage(pages[i].svg);
     const id=3+i*3, height=(802*h/w).toFixed(3);
     obj(id,'/Type /Page /Parent 2 0 R /MediaBox [0 0 841.89 595.28] /Resources << /XObject << /Im '+(id+2)+' 0 R >> >> /Contents '+(id+1)+' 0 R');
     obj(id+1,'','q 802 0 0 '+height+' 20 '+(575-height).toFixed(3)+' cm /Im Do Q');
-    obj(id+2,'/Type /XObject /Subtype /Image /Width '+w+' /Height '+h+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode',bytes);
+    obj(id+2,'/Type /XObject /Subtype /Image /Width '+w+' /Height '+h+' /ColorSpace /DeviceGray /BitsPerComponent 1'+filter,bytes);
   }
   const start=len;
   add('xref\n0 '+offsets.length+'\n0000000000 65535 f \n');
@@ -331,7 +332,7 @@ const css=`
  #agPaper,#agPaper .sheets,#agPaper .sheet{position:static!important;display:block!important;height:auto!important;max-width:none!important;width:100%!important;margin:0!important;padding:0!important;overflow:visible!important;background:white!important;border:none!important;box-shadow:none!important;transform:none!important}
  #agPaper .sheet{break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
  #agPaper .sheet:last-child{break-after:auto;page-break-after:auto}
- #agPaper svg{display:block;width:100%;height:auto;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+ #agPaper svg{display:block;width:100%;height:auto}
 }
 `;
 

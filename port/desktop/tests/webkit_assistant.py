@@ -110,7 +110,24 @@ def exercise():
       check(!print[1].includes('УТВЕРЖДАЮ') && print[1].includes('График №37-16-02 от 31.10.2025'),'continuation');
       check(print[2].includes('УТВЕРЖДАЮ') && print[2].includes('24.04.2026 — 23.07.2026'),'trial period');
       check(print[3].includes('к графику №37-16-02 от 31.10.2025') && print[3].includes('действует с 01.09.2026'),'amendment');
+      function checkPlanOnly(){
+        document.querySelectorAll('#agPaper .sheet svg').forEach((svg,i)=>{
+          check(svg.getAttribute('fill')==='#000','ink');
+          check(svg.querySelectorAll('rect').length===1 && svg.querySelector('rect').getAttribute('fill')==='#fff','white paper');
+          check(!svg.querySelector('text[fill],path:not([stroke="#000"])'),'coloured content');
+          // Each test month has 31 populated cells, including dashes and invalid dates.
+          const rows=new Map(), body=i===1?134:409;
+          for(const t of svg.querySelectorAll('text[text-anchor="middle"]')){
+            const x=+t.getAttribute('x'),y=+t.getAttribute('y');
+            if(y<body||x<405||x>=1366)continue;
+            rows.set(y,(rows.get(y)||0)+1);
+          }
+          check(rows.size===[12,12,4,4][i] && [...rows.values()].every(n=>n===31),'unexpected second line of hours');
+        });
+      }
+      checkPlanOnly();
       byId('paperExtra').click();
+      checkPlanOnly();
       check(pages()[0].includes('Часыотпуска'),'vacation columns');
       byId('paperOne').click();
       check(pages().length===1,'single sheet');
